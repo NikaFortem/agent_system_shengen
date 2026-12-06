@@ -221,3 +221,49 @@ def test_added_message_says_calendar(session, store, cfg):
     r = run("add_visa_timeline_to_calendar", {"country": "ES", "trip_start": "2027-03-20"}, session, store, cfg,
             confirm=lambda *_: True)
     assert "добавлен в календарь" in r["message"]
+
+
+# --- Streamlit-режим: тот же агент ставит действие на паузу и продолжает после кнопки ---------
+def _ui_ask(agent, text):
+    from visa_agent.agent import PendingConfirmation
+    try:
+        return agent.ask(text)
+    except PendingConfirmation as p:
+        return p.card
+
+
+def test_ui_resume_executes_and_says_added(cfg, session):
+    a = Agent(cfg, session, provider=MockProvider())
+    card = _ui_ask(a, "Лечу в Испанию 2027-03-20, добавь план в календарь")
+    assert len(card["events"]) == 4
+    answer = a.resume(True)
+    assert answer.startswith("**Результат: план добавлен в календарь")
+    assert os.listdir(cfg["data"]["calendar_dir"])
+
+
+def test_ui_resume_reject_says_not_added(cfg, session):
+    a = Agent(cfg, session, provider=MockProvider())
+    _ui_ask(a, "Лечу в Испанию 2027-03-21, добавь план в календарь")
+    assert a.resume(False).startswith("**Результат: план не добавлен в календарь")
+    assert not os.path.exists(cfg["data"]["calendar_dir"])
+
+
+def test_ui_resume_twice_says_already_exists(cfg, session):
+    a = Agent(cfg, session, provider=MockProvider())
+    _ui_ask(a, "Лечу в Испанию 2027-03-22, добавь план в календарь")
+    a.resume(True)
+    _ui_ask(a, "Лечу в Испанию 2027-03-22, добавь план в календарь")
+    assert a.resume(True).startswith("**Результат: этот план уже есть в календаре")
+
+
+def test_poland_is_known_and_not_replaced(session, store, cfg):
+    r = run("get_country_metrics", {"country": "PL"}, session, store, cfg)
+    assert r["error"]["type"] == "insufficient_data" and "Польша" in r["error"]["message"]
+    assert "Еврокомиссии" in r["error"]["message"]
+
+
+def test_insufficient_hint_does_not_mention_city_when_none(session, store, cfg):
+    r = run("get_country_metrics", {"country": "FI", "period_days": 365}, session, store, cfg)
+    assert "город" not in r["error"]["hint"].split("Про город")[0]
+    r = run("get_country_metrics", {"country": "HU", "city": "Санкт-Петербург"}, session, store, cfg)
+    assert "по всей стране" in r["error"]["hint"]

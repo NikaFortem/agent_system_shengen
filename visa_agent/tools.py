@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .data import COUNTRY_RU, VisaStore
 
-Country = Literal["IT", "ES", "FR", "GR", "HU", "DE", "BG", "NL", "CH", "CY", "FI"]
+Country = Literal["IT", "ES", "FR", "GR", "HU", "DE", "BG", "NL", "CH", "CY", "FI", "AT", "BE", "HR", "CZ",
+                  "EE", "LV", "LT", "LU", "MT", "NO", "PL", "PT", "RO", "SK", "SI", "SE", "DK", "IS", "LI"]
 City = Literal["Москва", "Санкт-Петербург", "Екатеринбург", "Казань", "Новосибирск", "Краснодар"]
 MAX_RESULTS = 10          # потолок размера результата
 EXCERPT_CHARS = 200
@@ -38,7 +39,8 @@ class SearchVisaCases(BaseModel):
 процента отказов — для цифр есть get_country_metrics. Возвращает не больше `limit` кейсов (новые сверху) \
 с датой подачи, сроком рассмотрения в днях, решением, коротким фрагментом и ссылкой на сообщение, \
 а также сколько всего найдено."""
-    country: Country = Field(description="Страна Шенгена, ISO-код: IT, ES, FR, GR, HU, DE, BG, NL, CH, CY, FI")
+    country: Country = Field(description="Страна Шенгена, ISO-код (IT, ES, FR, PL, …). Только та страна, о которой спросил "
+                                       "пользователь, — не подменяй её другой, даже если по ней мало данных")
     city: Optional[City] = Field(None, description="Город подачи в России. Не указывай, если пользователь не назвал")
     outcome: Optional[Literal["approved", "refused"]] = Field(None, description="Только одобрения или только отказы")
     limit: int = Field(5, ge=1, le=MAX_RESULTS, description="Сколько кейсов вернуть, 1–10")
@@ -50,7 +52,7 @@ class GetCountryMetrics(BaseModel):
 и долю отказов и мультивиз по официальной статистике Еврокомиссии за 2025 год. Используй, когда \
 пользователь спрашивает «сколько рассматривают», «часто ли отказывают», «куда проще подаваться». \
 Цифры считает код, не пересчитывай их сам. Не используй, чтобы посчитать, когда подавать документы, — для этого add_visa_timeline_to_calendar. Если кейсов меньше 5, вернётся ошибка insufficient_data — тогда сам повтори вызов с period_days=365 и без city."""
-    country: Country = Field(description="Страна Шенгена, ISO-код")
+    country: Country = Field(description="Страна Шенгена, ISO-код — та, о которой спросил пользователь, без подмены")
     city: Optional[City] = Field(None, description="Город подачи в России, если пользователь его назвал")
     period_days: Literal[90, 180, 365] = Field(
         180, description="За сколько последних дней брать кейсы: 90, 180 или 365. По умолчанию 180; "
@@ -65,7 +67,7 @@ class AddVisaTimelineToCalendar(BaseModel):
 вычисляй. Пользователь увидит план на карточке и сам решит, добавлять ли его в календарь (.ics); если \
 откажется, план всё равно вернётся в поле plan — перескажи его. Если по срокам уже не успеть, вернётся \
 ошибка too_late с подсказкой — перескажи её. Перед вызовом не нужно вызывать get_country_metrics."""
-    country: Country = Field(description="Страна Шенгена, ISO-код")
+    country: Country = Field(description="Страна Шенгена, ISO-код — та, о которой спросил пользователь, без подмены")
     city: Optional[City] = Field(None, description="Город подачи в России, если назван")
     trip_start: str = Field(description="Дата вылета, формат YYYY-MM-DD")
 
@@ -119,13 +121,27 @@ def search_visa_cases(a: SearchVisaCases, s: Session, store: VisaStore):
             "note": f"показано {len(items)} из {len(found)}" if len(found) > len(items) else None}
 
 
+def _insufficient_hint(a):
+    """Подсказка зависит от того, что ещё можно расширить: город, потом период, потом — честный ответ."""
+    if a.city:
+        return ("Сам повтори вызов без city (и с period_days=365), не спрашивая пользователя. В ответе обязательно "
+                "скажи, что по запрошенному городу данных нет и цифры даны по всей стране")
+    if a.period_days < 365:
+        return "Сам повтори вызов с period_days=365, не спрашивая пользователя"
+    return ("Расширять больше некуда. Прямо скажи, что по этой стране в чате слишком мало кейсов, чтобы назвать "
+            "срок рассмотрения; срок не выдумывай. Можно назвать долю отказов ЕК из message, если она есть. "
+            "Про город не говори, если пользователь его не называл")
+
+
 def get_country_metrics(a: GetCountryMetrics, s: Session, store: VisaStore):
     st = store.processing_stats(a.country, a.city, a.period_days, s.today)
     if st["n"] < MIN_CASES:
+        ec = store.ec_stats(a.country)
+        ec_txt = (f" По статистике Еврокомиссии за 2025: заявлений {ec['applications']}, отказов {ec['refusal_rate_pct']}%."
+                  if ec else " Статистики Еврокомиссии по этой стране для консульств в России тоже нет.")
         raise ToolError("insufficient_data",
-                        f"Мало кейсов для {COUNTRY_RU[a.country]}{', ' + a.city if a.city else ''}: {st['n']} (нужно ≥{MIN_CASES})",
-                        "Сам повтори вызов с period_days=365 и без city, не спрашивая пользователя. "
-                        "В ответе обязательно скажи, что по запрошенному городу данных нет и цифры даны по всей стране")
+                        f"Мало кейсов для {COUNTRY_RU[a.country]}{', ' + a.city if a.city else ''}: {st['n']} (нужно ≥{MIN_CASES}).{ec_txt}",
+                        _insufficient_hint(a))
     scope = (f"только {a.city}" if a.city else "вся страна, все города подачи") + f", последние {a.period_days} дн."
     return {"country": COUNTRY_RU[a.country], "city": a.city, "period_days": a.period_days, "scope": scope,
             "processing_days": {"median": st["median"], "p25": st["p25"], "p75": st["p75"], "cases": st["n"]},

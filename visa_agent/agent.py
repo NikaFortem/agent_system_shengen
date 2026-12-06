@@ -50,9 +50,34 @@ class Agent:
         return self._loop(confirm)
 
     def resume(self, approved: bool) -> str:
-        """Продолжить после карточки подтверждения в UI."""
+        """Продолжить после карточки подтверждения в UI.
+
+        Подтверждённый вызов — тот же самый, что показан на карточке, поэтому запрет «одинаковый вызов
+        подряд» здесь сбрасываем. Строку о результате действия пишет код, а не модель.
+        """
+        self._last_call = None
         self._run_calls(self.messages[-1]["tool_calls"], lambda *_: approved)
-        return self._loop(None)
+        status = self._action_status()
+        answer = self._loop(None)
+        return f"**{status}**\n\n{answer}" if status else answer
+
+    def _action_status(self):
+        for m in reversed(self.messages):
+            if m["role"] != "tool":
+                continue
+            if TOOLS.get(m["name"], {}).get("kind") != "action":
+                return None
+            r = json.loads(m["content"])
+            if r.get("status") == "added":
+                return "Результат: план добавлен в календарь."
+            if r.get("status") == "already_exists":
+                return "Результат: этот план уже есть в календаре, повторно не добавлен."
+            if r.get("cancelled"):
+                return "Результат: план не добавлен в календарь."
+            if "error" in r:
+                return f"Результат: план не добавлен в календарь ({r['error'].get('message', 'ошибка')})."
+            return None
+        return None
 
     def _run_calls(self, calls, confirm):
         for c in calls:

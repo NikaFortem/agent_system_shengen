@@ -9,14 +9,20 @@ import statistics
 from datetime import date, timedelta
 
 COUNTRY_NAMES = {
-    "IT": "Italy", "ES": "Spain", "FR": "France", "GR": "Greece", "HU": "Hungary",
-    "DE": "Germany", "BG": "Bulgaria", "NL": "Netherlands", "CH": "Switzerland",
-    "CY": "Cyprus", "FI": "Finland",
+    "IT": "Italy", "ES": "Spain", "FR": "France", "GR": "Greece", "HU": "Hungary", "DE": "Germany",
+    "BG": "Bulgaria", "NL": "Netherlands", "CH": "Switzerland", "CY": "Cyprus", "FI": "Finland",
+    "AT": "Austria", "BE": "Belgium", "HR": "Croatia", "CZ": "Czech Republic", "EE": "Estonia",
+    "LV": "Latvia", "LT": "Lithuania", "LU": "Luxembourg", "MT": "Malta", "NO": "Norway", "PL": "Poland",
+    "PT": "Portugal", "RO": "Romania", "SK": "Slovakia", "SI": "Slovenia", "SE": "Sweden",
+    "DK": "Denmark", "IS": "Iceland", "LI": "Liechtenstein",
 }
 COUNTRY_RU = {
-    "IT": "Италия", "ES": "Испания", "FR": "Франция", "GR": "Греция", "HU": "Венгрия",
-    "DE": "Германия", "BG": "Болгария", "NL": "Нидерланды", "CH": "Швейцария",
-    "CY": "Кипр", "FI": "Финляндия",
+    "IT": "Италия", "ES": "Испания", "FR": "Франция", "GR": "Греция", "HU": "Венгрия", "DE": "Германия",
+    "BG": "Болгария", "NL": "Нидерланды", "CH": "Швейцария", "CY": "Кипр", "FI": "Финляндия",
+    "AT": "Австрия", "BE": "Бельгия", "HR": "Хорватия", "CZ": "Чехия", "EE": "Эстония",
+    "LV": "Латвия", "LT": "Литва", "LU": "Люксембург", "MT": "Мальта", "NO": "Норвегия", "PL": "Польша",
+    "PT": "Португалия", "RO": "Румыния", "SK": "Словакия", "SI": "Словения", "SE": "Швеция",
+    "DK": "Дания", "IS": "Исландия", "LI": "Лихтенштейн",
 }
 CITY_EC = {"Москва": "MOSCOW", "Санкт-Петербург": "ST. PETERSBURG", "Екатеринбург": "YEKATERINBURG",
            "Казань": "KAZAN", "Новороссийск": "NOVOROSSIYSK", "Калининград": "KALININGRAD"}

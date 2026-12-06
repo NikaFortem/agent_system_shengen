@@ -15,7 +15,7 @@
 
 ```bash
 pip install -r requirements.txt
-pytest -q                                   # 57 тестов, без сети и ключей
+pytest -q                                   # 62 теста, без сети и ключей
 python run_scenarios.py                     # пять сценариев ДЗ 2 через API: PASS/FAIL
 uvicorn visa_agent.service:app --port 8000  # HTTP-сервис; документация API — http://localhost:8000/docs
 ```

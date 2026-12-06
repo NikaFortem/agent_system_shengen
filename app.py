@@ -101,8 +101,17 @@ with tab_chat:
         st.session_state.history, st.session_state.pending = [], None
     agent = st.session_state.agent
 
-    for role, text in st.session_state.history:
-        st.chat_message(role).write(text)
+    # Цвета сообщений: только CSS по ключу контейнера. Текст модели выводится обычным markdown, без HTML.
+    st.markdown("""<style>
+    [class*="st-key-msg-user"]  {background: rgba(59,130,246,0.14); border-left: 4px solid #3b82f6;
+                                 border-radius: 10px; padding: 10px 14px; width: 85% !important; margin-left: auto; box-sizing: border-box;}
+    [class*="st-key-msg-agent"] {background: rgba(16,185,129,0.12); border-left: 4px solid #10b981;
+                                 border-radius: 10px; padding: 10px 14px; width: 85% !important; box-sizing: border-box;}
+    </style>""", unsafe_allow_html=True)
+
+    for i, (role, text) in enumerate(st.session_state.history):   # без аватарок: подпись «Вы» / «Агент»
+        with st.container(key=f"msg-{'user' if role == 'user' else 'agent'}-{i}"):
+            st.markdown(f"**Вы:** {text}" if role == "user" else f"**Агент:**\n\n{text}")
 
     def handle(fn):
         try:
@@ -117,7 +126,7 @@ with tab_chat:
 
     if st.session_state.pending:
         card = st.session_state.pending
-        with st.chat_message("assistant"):
+        with st.container(border=True):
             st.warning(f"**Подтвердите добавление в календарь** — {card['country']}, вылет {card['trip_start']} "
                        f"({card['basis']}: {card['processing_median_days']} дн.). {card.get('note', '')}")
             st.table(pd.DataFrame(card["events"]).rename(columns={"date": "Дата", "title": "Событие"}))

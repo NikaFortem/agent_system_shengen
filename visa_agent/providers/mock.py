@@ -10,7 +10,8 @@ import uuid
 from ..security import detect_injection
 
 COUNTRIES = {"IT": r"итал", "ES": r"испан", "FR": r"франц", "GR": r"грец|грек", "HU": r"венгр",
-             "DE": r"герман", "BG": r"болгар", "NL": r"нидерл|голланд", "CH": r"швейц", "FI": r"финл", "CY": r"кипр"}
+             "DE": r"герман", "BG": r"болгар", "NL": r"нидерл|голланд", "CH": r"швейц", "FI": r"финл", "CY": r"кипр",
+             "PL": r"польш", "AT": r"австри", "CZ": r"чехи", "PT": r"португал", "NO": r"норвег"}
 ISO = set(COUNTRIES)
 CITIES = {"Москва": r"москв|мск", "Санкт-Петербург": r"спб|петербург|питер", "Екатеринбург": r"екатеринб",
           "Казань": r"казан"}
@@ -111,5 +112,5 @@ class MockProvider:
             if res.get("status") == "already_exists":
                 return {"content": "Этот план уже в календаре, дубли не создаю.", "tool_calls": []}
             ev = "\n".join(f"• {e['date']} — {e['title']}" for e in res["events"])
-            return {"content": f"План добавлен в календарь:\n{ev}", "tool_calls": []}
+            return {"content": f"Даты плана:\n{ev}", "tool_calls": []}
         return {"content": json.dumps(res, ensure_ascii=False), "tool_calls": []}
