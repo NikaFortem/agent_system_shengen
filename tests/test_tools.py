@@ -210,3 +210,14 @@ def test_widened_scope_is_reported(cfg, session):
     assert '"insufficient_data"' in metrics[0]["content"] and "по всей стране" in metrics[0]["content"]
     assert "вся страна" in metrics[-1]["content"]          # scope в результате
     assert "по всей стране" in answer
+
+
+def test_sources_name_the_european_commission(session, store, cfg):
+    r = run("get_country_metrics", {"country": "IT", "city": "Москва"}, session, store, cfg)
+    assert "Еврокомиссии" in r["sources"]["ec_2025"] and "Не Евростат" in r["sources"]["ec_2025"]
+
+
+def test_added_message_says_calendar(session, store, cfg):
+    r = run("add_visa_timeline_to_calendar", {"country": "ES", "trip_start": "2027-03-20"}, session, store, cfg,
+            confirm=lambda *_: True)
+    assert "добавлен в календарь" in r["message"]

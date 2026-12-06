@@ -111,5 +111,5 @@ class MockProvider:
             if res.get("status") == "already_exists":
                 return {"content": "Этот план уже в календаре, дубли не создаю.", "tool_calls": []}
             ev = "\n".join(f"• {e['date']} — {e['title']}" for e in res["events"])
-            return {"content": f"Добавил в календарь ({res['file']}):\n{ev}", "tool_calls": []}
+            return {"content": f"План добавлен в календарь:\n{ev}", "tool_calls": []}
         return {"content": json.dumps(res, ensure_ascii=False), "tool_calls": []}

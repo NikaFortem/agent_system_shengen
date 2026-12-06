@@ -130,7 +130,9 @@ def get_country_metrics(a: GetCountryMetrics, s: Session, store: VisaStore):
     return {"country": COUNTRY_RU[a.country], "city": a.city, "period_days": a.period_days, "scope": scope,
             "processing_days": {"median": st["median"], "p25": st["p25"], "p75": st["p75"], "cases": st["n"]},
             "ec_2025": store.ec_stats(a.country, a.city if a.city in ("Москва", "Санкт-Петербург") else None),
-            "sources": "кейсы @schengen_chat (#статистика); статистика Еврокомиссии по консульствам за 2025"}
+            "sources": {"processing_days": "кейсы из Telegram-чата @schengen_chat (отчёты #статистика)",
+                        "ec_2025": "статистика Еврокомиссии (European Commission, DG HOME) по шенгенским визам "
+                                   "в консульствах в России за 2025 год. Не Евростат — называй источник именно так"}}
 
 
 def plan_timeline(a: AddVisaTimelineToCalendar, s: Session, store: VisaStore):
@@ -184,7 +186,8 @@ def add_visa_timeline_to_calendar(a, s, store, cfg):
     with open(path, "w", encoding="utf-8") as f:
         f.write(_ics(plan["events"], key))
     return {"status": "added", "file": path, "events": plan["events"],
-            "message": "План добавлен. Перескажи даты из events, других дат не называй"}
+            "message": "План добавлен в календарь пользователя (файл .ics). Начни ответ со слов, что план "
+                       "добавлен в календарь, затем перескажи даты из events, других дат не называй"}
 
 
 IMPL = {"search_visa_cases": search_visa_cases, "get_country_metrics": get_country_metrics}
