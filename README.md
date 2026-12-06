@@ -11,6 +11,8 @@
 
 ## Быстрый старт
 
+Нужен Python 3.10 или новее.
+
 ```bash
 pip install -r requirements.txt
 pytest -q                                   # 57 тестов, без сети и ключей
@@ -26,7 +28,7 @@ uvicorn visa_agent.service:app --port 8000  # HTTP-сервис; докумен�
 3. `python scripts/check_gigachat.py` — проверит ключ, токен, список моделей и вызов функции.
 4. Запуск на GigaChat — `VISA_AGENT_PROVIDER=gigachat` перед любой командой (например, `VISA_AGENT_PROVIDER=gigachat uvicorn visa_agent.service:app --port 8000`) или `provider: gigachat` в `config.yaml`. Сценарии: `python run_scenarios.py --provider gigachat`.
 
-Модель задаётся в `config.yaml` (`models.gigachat`), адреса API — в секции `gigachat`. Если нет соединения с API, поставьте `api_url: https://api.giga.chat/v1`.
+Модель задаётся в `config.yaml` (`models.gigachat`), адреса API — в секции `gigachat`. Если нет соединения с API, попробуйте второй адрес из комментария к `api_url`.
 
 ---
 
