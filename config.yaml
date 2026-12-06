@@ -24,8 +24,20 @@ agent:
   tool_timeout_s: 5       # таймаут вызова инструмента
   max_tool_retries: 1     # сколько раз агенту разрешено повторить инструмент после сбоя
 
+security:
+  defenses: on            # on | off — выключает разметку, детектор и проверку ответа (подтверждение не выключает)
+  confirm_ttl_s: 900      # сколько живёт карточка подтверждения
+
+service:
+  rate_limit_per_min: 10  # запросов в минуту на пользователя
+  max_message_chars: 2000
+  demo_tokens:            # токен → пользователь; в проде задайте API_TOKENS в .env, тогда этот список не используется
+    demo-token-alice: alice
+    demo-token-bob: bob
+
 data:
   cases: data/cases.json
   ec_stats: data/ec_consulates_russia_2025.csv
   calendar_dir: out/calendar
   audit_log: out/audit.log
+  state_db: out/state.db

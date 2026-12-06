@@ -160,8 +160,9 @@ def plan_timeline(a: AddVisaTimelineToCalendar, s: Session, store: VisaStore):
         {"date": submit_by.isoformat(), "title": f"Крайний срок подачи ({basis}: {median} дн. + 10 дн. запаса)"},
         {"date": (submit_by + timedelta(days=median)).isoformat(), "title": "Ожидаемое решение по визе"},
     ]
-    return {"country": COUNTRY_RU[a.country], "trip_start": a.trip_start, "processing_median_days": median,
-            "basis": basis, "events": events}
+    return {"country": COUNTRY_RU[a.country], "city": a.city, "trip_start": a.trip_start,
+            "processing_median_days": median, "basis": basis, "events": events,
+            "note": "Это статистика по кейсам из чата, а не обещание консульства"}
 
 
 def _ics(events, uid):
