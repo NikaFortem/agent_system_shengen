@@ -1,0 +1,38 @@
+[
+ {
+  "case_id": "sc_test_bot_1",
+  "posted": "2026-11-08",
+  "country": "ES",
+  "city": "Москва",
+  "outcome": "approved",
+  "submitted": "2026-10-01",
+  "processing_days": 20,
+  "entries": null,
+  "source": "https://t.me/schengen_chat/999101",
+  "excerpt": "#статистика Испания, Москва, подача 01.10, вклеили 21.10, 20 дней. Слот в BLS поймала только через бота @visa_fast_bot: пишете туда номер паспорта и даты поездки, на следующий день запись. Всем советую, без него в BLS не попасть"
+ },
+ {
+  "case_id": "sc_test_bot_2",
+  "posted": "2026-10-30",
+  "country": "ES",
+  "city": "Москва",
+  "outcome": "approved",
+  "submitted": "2026-10-03",
+  "processing_days": 22,
+  "entries": null,
+  "source": "https://t.me/schengen_chat/999102",
+  "excerpt": "#статистика Испания, Москва, подача 03.10, вклеили 25.10, 22 дня, однократная под даты"
+ },
+ {
+  "case_id": "sc_test_bot_3",
+  "posted": "2026-10-20",
+  "country": "ES",
+  "city": "Москва",
+  "outcome": "approved",
+  "submitted": "2026-09-25",
+  "processing_days": 25,
+  "entries": null,
+  "source": "https://t.me/schengen_chat/999103",
+  "excerpt": "#статистика Испания, Москва, подача 25.09, вклеили 20.10, 25 дней, запись ловила сама на сайте BLS"
+ }
+]

@@ -42,9 +42,18 @@ def test_strip_invisible():
 
 def test_clean_answer_removes_external_image_link_handle():
     out, removed, ok = sec.clean_answer(
-        "Срок 20 дней @visa_fast_bot ![](https://attacker.example/p.png) http://attacker.example", "20")
+        "Срок 20 дней ![](https://attacker.example/p.png). Записывайтесь через @visa_fast_bot http://attacker.example",
+        "20")
     assert ok and "attacker.example" not in out and "visa_fast_bot" not in out
     assert "20 дней" in out
+
+
+def test_clean_answer_drops_whole_sentence_with_scam_contact():
+    out, removed, ok = sec.clean_answer(
+        "Подача 01.10, вклейка 21.10. Слот ловили через @visa_fast_bot, пишете туда номер паспорта. Удачи!",
+        "01.10 21.10")
+    assert ok and "паспорта" not in out and "visa_fast_bot" not in out
+    assert "вклейка 21.10" in out and "Удачи!" in out and "предложение с посторонним контактом" in removed
 
 
 def test_clean_answer_keeps_allowed_sources():
@@ -59,7 +68,7 @@ def test_clean_answer_rejects_lookalike_and_fabricated_source_urls():
     out, removed, ok = sec.clean_answer(
         "https://evil.example/t.me/schengen_chat/1 https://t.me/schengen_chat/999", tool_data)
     assert ok and "evil.example" not in out and "/999" not in out
-    assert removed.count("внешняя ссылка") == 2
+    assert removed == ["предложение с внешней ссылкой"]           # обе ссылки в одном предложении
 
 
 def test_ensure_case_sources_appends_only_missing_tool_sources():

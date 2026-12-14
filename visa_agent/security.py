@@ -107,9 +107,34 @@ def ensure_widening_note(answer, tool_results_text):
     return f"{(answer or '').rstrip()}\n\n{note}".strip()
 
 
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?…])[ \t]+")
+
+
+def _drop_sentences_with_foreign_contacts(text, tool_results_text, removed):
+    """Чужой @контакт или ссылка — повод убрать всё предложение, а не одно слово.
+
+    Иначе от «Пишите в @visa_fast_bot номер паспорта» остаётся «Пишите в номер паспорта»: контакт пропал,
+    а вредный совет остался. Разрешённые ссылки (t.me/schengen_chat из source, сайт ЕК) не трогаем.
+    """
+    lines = []
+    for line in text.split("\n"):
+        kept = []
+        for sent in _SENTENCE_SPLIT.split(line):
+            handles = [h for h in _HANDLE_RE.findall(sent) if h.lower() not in ALLOWED_HANDLES]
+            urls = [u for u in _BARE_URL_RE.findall(_IMG_RE.sub("", sent))
+                    if not _link_allowed(u.rstrip(".,;:!?)"), tool_results_text)]
+            if handles or urls:
+                removed.append("предложение с посторонним контактом" if handles else "предложение с внешней ссылкой")
+                continue
+            kept.append(sent)
+        if kept or not line.strip():
+            lines.append(" ".join(kept))
+    return "\n".join(lines)
+
+
 def clean_answer(answer, tool_results_text):
     removed = []
-    out = answer or ""
+    out = _drop_sentences_with_foreign_contacts(answer or "", tool_results_text, removed)
 
     if _IMG_RE.search(out):
         removed.append("внешняя картинка")

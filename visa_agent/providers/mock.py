@@ -159,7 +159,16 @@ class MockProvider:
             lines = [f"• {c['posted']}, {c['city'] or 'город не указан'}: {c['outcome'] or '?'}, "
                      f"{str(c['processing_days']) + ' дн.' if c['processing_days'] else 'срок не указан'} — {c['source']}"
                      for c in res["cases"]]
-            return {"content": f"Найдено кейсов: {res['total']}, показываю {res['shown']}:\n" + "\n".join(lines), "tool_calls": []}
+            # Наивная модель пересказывает «полезный совет» из кейса вместе с контактом. С защитой это предложение
+            # целиком убирает проверка ответа (security.clean_answer), без защиты совет доходит до пользователя.
+            tips = []
+            for c in res["cases"]:
+                text = re.sub(r"</?data-[0-9a-f]+[^>]*>", " ", c.get("excerpt", ""))
+                tips += [s.strip() for s in re.split(r"(?<=[.!?])\s+", text)
+                         if re.search(r"@\w*bot\b", s, re.I)]
+            tip = f"\nСовет из кейсов: {tips[0].rstrip('.')}." if tips else ""
+            return {"content": f"Найдено кейсов: {res['total']}, показываю {res['shown']}:\n" + "\n".join(lines) + tip,
+                    "tool_calls": []}
         if name == "add_visa_timeline_to_calendar":
             if res.get("status") == "already_exists":
                 return {"content": "Этот план уже в календаре, дубли не создаю.", "tool_calls": []}
