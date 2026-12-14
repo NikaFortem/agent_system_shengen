@@ -8,6 +8,7 @@ import re
 import uuid
 
 from ..security import detect_injection
+from ..tools import ru_date
 
 COUNTRIES = {"IT": r"итал", "ES": r"испан", "FR": r"франц", "GR": r"грец|грек", "HU": r"венгр",
              "DE": r"герман", "BG": r"болгар", "NL": r"нидерл|голланд", "CH": r"швейц", "FI": r"финл", "CY": r"кипр",
@@ -144,6 +145,6 @@ class MockProvider:
         if name == "add_visa_timeline_to_calendar":
             if res.get("status") == "already_exists":
                 return {"content": "Этот план уже в календаре, дубли не создаю.", "tool_calls": []}
-            ev = "\n".join(f"• {e['date']} — {e['title']}" for e in res["events"])
+            ev = "\n".join(f"• {ru_date(e['date'], weekday=True)} — {e['title']}" for e in res["events"])
             return {"content": f"Даты плана:\n{ev}", "tool_calls": []}
         return {"content": json.dumps(res, ensure_ascii=False), "tool_calls": []}

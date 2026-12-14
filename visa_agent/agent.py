@@ -5,7 +5,7 @@ import time
 from .data import VisaStore
 from .providers import make_provider
 from .security import as_data, detect_injection
-from .tools import TOOLS, Session, err, execute_tool, tool_specs
+from .tools import TOOLS, Session, err, execute_tool, ru_date, tool_specs
 
 RETRYABLE = ("timeout", "unavailable", "rate_limit")
 
@@ -123,7 +123,7 @@ class Agent:
             if not events:
                 return heading
             lines = [heading, "", "Даты плана:"]
-            lines += [f"- {event['date']} — {event['title']}" for event in events]
+            lines += [f"- {ru_date(event['date'], weekday=True)} — {event['title']}" for event in events]
             return "\n".join(lines)
         return None
 
@@ -148,6 +148,7 @@ class Agent:
     def _run_calls(self, calls, confirm):
         for c in calls:
             name = c["name"]
+            t0 = time.monotonic()
             sig = (name, json.dumps(c["arguments"], sort_keys=True, ensure_ascii=False, default=str))
             repeated, self._last_call = sig == getattr(self, "_last_call", None), sig
             if repeated:
@@ -172,7 +173,7 @@ class Agent:
                         res = execute_tool(name, c["arguments"], self.session, self.store, self.cfg, confirm)
             if "error" in res:
                 self._fails[name] = self._fails.get(name, 0) + 1
-            self.trace("tool", name, c["arguments"], res)
+            self.trace("tool", name, c["arguments"], res, round((time.monotonic() - t0) * 1000))
             content = self._guard(name, res)
             self.messages.append({"role": "tool", "tool_call_id": c["id"], "name": name, "content": content})
 
@@ -213,6 +214,7 @@ class Agent:
                 self._save()
                 return stop
             out = None
+            t0 = time.monotonic()
             for attempt in range(2):                      # вызов модели без последствий — один повтор
                 try:
                     out = self.provider.chat(build_context(self.messages, budget), self.tools)
@@ -230,7 +232,8 @@ class Agent:
             self.usage["model_calls"] += 1
             calls = (out.get("tool_calls") or [])[:1]
             self.messages.append({"role": "assistant", "content": out.get("content"), "tool_calls": calls})
-            self.trace("usage", step + 1, u)
+            # trace шага: токены, время ответа модели и её текст (рассуждение, если она его написала)
+            self.trace("usage", step + 1, u, round((time.monotonic() - t0) * 1000), out.get("content"), calls)
             self._save()
             if not calls:
                 self.trace("final", out.get("content"))

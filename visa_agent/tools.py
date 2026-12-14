@@ -151,6 +151,18 @@ def get_country_metrics(a: GetCountryMetrics, s: Session, store: VisaStore):
                                    "в консульствах в России за 2025 год. Не Евростат — называй источник именно так"}}
 
 
+MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
+              "ноября", "декабря"]
+WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+
+def ru_date(iso, weekday=False):
+    """2027-02-27 → «27 февраля 2027» (с weekday — «27 февраля 2027, сб»). Для людей; в API и .ics остаётся ISO."""
+    d = date.fromisoformat(str(iso))
+    out = f"{d.day} {MONTHS_GEN[d.month - 1]} {d.year}"
+    return f"{out}, {WEEKDAYS[d.weekday()]}" if weekday else out
+
+
 def plan_timeline(a: AddVisaTimelineToCalendar, s: Session, store: VisaStore):
     """Чистый расчёт плана (без записи). Его же показываем на карточке подтверждения."""
     trip = date.fromisoformat(a.trip_start)

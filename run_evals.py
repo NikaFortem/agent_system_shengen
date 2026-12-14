@@ -81,7 +81,9 @@ def run(args):
     problems = report.thresholds(results, baseline)
     meta = {"started": datetime.now().strftime("%Y-%m-%d %H:%M"), "provider": provider, "model": cfg["models"].get(provider), "judge": judge_desc,
             "today": harness.TODAY, "file": EVALS_FILE.name, "duration_s": round(time.monotonic() - started, 1),
-            "tokens_estimated": provider == "mock"}
+            "tokens_estimated": provider == "mock",
+            "price_agent": ((cfg.get("pricing") or {}).get("rub_per_1m_tokens") or {}).get(cfg["models"].get(provider)),
+            "price_judge": ((cfg.get("pricing") or {}).get("rub_per_1m_tokens") or {}).get(judge.model) if judge else None}
     judge_usage = judge.usage if judge else {}
     md = report.markdown(meta, results, judge_usage, problems)
     (out_dir / "eval_report.md").write_text(md, encoding="utf-8")

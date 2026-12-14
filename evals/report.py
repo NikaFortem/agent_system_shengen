@@ -65,6 +65,24 @@ def _who(r):
     return "судья", "; ".join(f"«{j['criterion']}»: {j['verdict']}, {j['reasoning']}" for j in bad)
 
 
+def _rub(tokens, price):
+    return None if price is None else tokens * float(price) / 1_000_000
+
+
+def _cost_lines(meta, s, jt):
+    """Рубли по ценам из config.yaml (pricing.rub_per_1m_tokens); у заглушки цена 0."""
+    agent = _rub(s["agent_tokens"], meta.get("price_agent"))
+    judge = _rub(jt.get("total_tokens", 0), meta.get("price_judge"))
+    if agent is None and judge is None:
+        return []
+    parts = []
+    if agent is not None:
+        parts.append(f"агент {agent:.2f} ₽ ({agent / max(sum(c['runs'] for c in s['categories'].values()), 1):.4f} ₽ на прогон)")
+    if judge is not None:
+        parts.append(f"судья {judge:.2f} ₽")
+    return ["- Стоимость по тарифу из config.yaml: " + ", ".join(parts) + "."]
+
+
 def markdown(meta, results, judge_usage, problems):
     s = summary(results)
     k_note = "все прогоны сценария прошли"
@@ -107,6 +125,7 @@ def markdown(meta, results, judge_usage, problems):
               + (" (у заглушки это оценка: символы / 3)." if meta.get("tokens_estimated") else "."),
               f"- Токены судьи: {jt.get('total_tokens', 0)} всего, вызовов {jt.get('calls', 0)}, "
               f"из кэша {jt.get('cache_hits', 0)}.",
+              *_cost_lines(meta, s, jt),
               f"- Время прогона сценария: медиана {s['time_median_s']} с, самый долгий {s['time_max_s']} с.",
               f"- Вызовов инструментов на прогон: в среднем {s['tool_calls_avg']}, максимум {s['tool_calls_max']}.",
               f"- Весь прогон занял {meta['duration_s']} с.", ""]

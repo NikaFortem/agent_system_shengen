@@ -5,10 +5,13 @@ import json
 from visa_agent import tools
 from visa_agent.agent import Agent
 from visa_agent.config import load_config
-from visa_agent.tools import Session
+from visa_agent.tools import Session, ru_date
 
 
 def trace(kind, *a):
+    if kind == "usage" and len(a) > 2:
+        u = a[1] or {}
+        print(f"  [шаг {a[0]}] модель: {u.get('prompt_tokens', 0)}+{u.get('completion_tokens', 0)} токенов, {a[2]} мс")
     if kind == "model":
         for c in a[1]:
             print(f"  [шаг {a[0]}] модель → {c['name']}({json.dumps(c['arguments'], ensure_ascii=False)})")
@@ -22,9 +25,9 @@ def trace(kind, *a):
 
 def confirm_cli(name, card):
     print("\n┌─ ПОДТВЕРЖДЕНИЕ ─────────────────────────────")
-    print(f"│ {card['country']}, вылет {card['trip_start']} ({card['basis']}: {card['processing_median_days']} дн.)")
+    print(f"│ {card['country']}, вылет {ru_date(card['trip_start'])} ({card['basis']}: {card['processing_median_days']} дн.)")
     for e in card["events"]:
-        print(f"│  {e['date']}  {e['title']}")
+        print(f"│  {ru_date(e['date'], weekday=True):<22} {e['title']}")
     if card.get("note"):
         print(f"│ {card['note']}")
     print("└─────────────────────────────────────────────")

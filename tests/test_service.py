@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from visa_agent.service import CFG, app
 from visa_agent.state import Store
+from visa_agent.tools import ru_date
 
 CFG["service"]["rate_limit_per_min"] = 1000   # в тестах много запросов от одного пользователя
 client = TestClient(app)
@@ -46,7 +47,7 @@ def test_action_confirm_flow_and_repeat_conflict():
     aid = r["needs_confirmation"]["action_id"]
     c1 = client.post(f"/sessions/{sid}/confirm", headers=H, json={"action_id": aid, "decision": "approve"}).json()
     assert "add_visa_timeline_to_calendar" in c1["executed"]
-    assert c1["events"] and all(e["date"] in c1["answer"] for e in c1["events"])
+    assert c1["events"] and all(ru_date(e["date"]) in c1["answer"] for e in c1["events"])
     assert c1["usage"]["model_calls"] == 0
     assert client.get(c1["calendar_url"], headers=H).status_code == 200
     c2 = client.post(f"/sessions/{sid}/confirm", headers=H, json={"action_id": aid, "decision": "approve"})
@@ -238,3 +239,35 @@ def test_two_calls_in_one_reply_do_not_break_session(monkeypatch):
     r = client.post(f"/sessions/{sid}/messages", headers=H, json={"text": "Испания"})
     assert r.status_code == 200 and r.json()["calls"] == ["get_country_metrics"]
     assert client.get(f"/sessions/{sid}", headers=H).json()["status"] == "idle"
+
+
+# ---------------------------------------------------------------- трассировка и стоимость (требование 7)
+def test_trace_has_steps_tokens_latency_and_result_summary():
+    sid = client.post("/sessions", headers=H).json()["session_id"]
+    r = client.post(f"/sessions/{sid}/messages", headers=H,
+                    json={"text": "Сколько рассматривают визу во Францию в Москве?"}).json()
+    usage = [s for s in r["trace"] if s["kind"] == "usage"]
+    tool = next(s for s in r["trace"] if s["kind"] == "tool")
+    model = next(s for s in r["trace"] if s["kind"] == "model")
+    assert usage and all(s["latency_ms"] is not None and s["prompt_tokens"] > 0 for s in usage)
+    assert model["args"][0]["arguments"]["country"] == "FR"
+    assert tool["result"] == "ok" and "медиана" in tool["summary"] and tool["latency_ms"] is not None
+    assert r["cost"]["total_tokens"] == r["usage"]["total_tokens"] and r["cost"]["steps"] == len(usage)
+
+
+def test_session_trace_endpoint_collects_requests_and_is_private():
+    sid = client.post("/sessions", headers=H).json()["session_id"]
+    a = client.post(f"/sessions/{sid}/messages", headers=H, json={"text": "Сроки по Франции в Москве?"}).json()
+    b = client.post(f"/sessions/{sid}/messages", headers=H, json={"text": "А по Италии в Москве?"}).json()
+    t = client.get(f"/sessions/{sid}/trace", headers=H).json()
+    assert [x["request_id"] for x in t["requests"]] == [a["request_id"], b["request_id"]]
+    assert t["total"]["total_tokens"] == a["cost"]["total_tokens"] + b["cost"]["total_tokens"]
+    assert client.get(f"/sessions/{sid}/trace", headers={"Authorization": "Bearer other"}).status_code == 404
+
+
+def test_cost_uses_price_from_config():
+    from visa_agent.tracing import cost_rub
+    cfg = {"provider": "gigachat", "models": {"gigachat": "GigaChat-2-Max"},
+           "pricing": {"rub_per_1m_tokens": {"GigaChat-2-Max": 650}}}
+    assert cost_rub(cfg, 1_000_000) == 650 and cost_rub(cfg, 2000) == 1.3
+    assert cost_rub({**cfg, "models": {"gigachat": "unknown"}}, 1000) is None

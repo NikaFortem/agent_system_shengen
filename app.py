@@ -13,7 +13,8 @@ from visa_agent import tools
 from visa_agent.agent import Agent, PendingConfirmation
 from visa_agent.config import load_config
 from visa_agent.data import COUNTRY_NAMES, COUNTRY_RU
-from visa_agent.tools import Session
+from visa_agent.tools import Session, ru_date
+from visa_agent.tracing import Collector, format_steps
 
 st.set_page_config(page_title="Шенген-аналитика", page_icon="🛂", layout="wide")
 cfg = load_config()
@@ -99,9 +100,9 @@ with tab_chat:
                                                               "get_country_metrics: timeout ×2"], key="fault")
         st.caption("После вопроса переключатель сам вернётся в «нет».")
     if "agent" not in st.session_state:
-        st.session_state.trace = []
+        st.session_state.trace = Collector(cfg)          # те же шаги, что в trace API: токены, время, ₽
         st.session_state.agent = Agent(cfg, Session(user_id="web_user", today=date.today()),
-                                       trace=lambda *a: st.session_state.trace.append(a))
+                                       trace=st.session_state.trace)
         st.session_state.history, st.session_state.pending = [], None
     agent = st.session_state.agent
 
@@ -117,6 +118,9 @@ with tab_chat:
         with st.container(key=f"msg-{'user' if role == 'user' else 'agent'}-{i}"):
             st.markdown(f"**Вы:** {text}" if role == "user" else f"**Агент:**\n\n{text}")
 
+    def ui_event(text):
+        st.session_state.trace.steps.append({"kind": "ui", "text": text})
+
     def handle(fn):
         try:
             ans = fn()
@@ -124,33 +128,37 @@ with tab_chat:
             st.session_state.history.append(("assistant", ans))
         except PendingConfirmation as p:
             st.session_state.pending = p.card
-            st.session_state.trace.append(("confirm_card_shown", f"{p.card['country']}, вылет {p.card['trip_start']}",
-                                           "действие ждёт нажатия кнопки, модель его выполнить не может"))
+            ui_event(f"карточка подтверждения: {p.card['country']}, вылет {ru_date(p.card['trip_start'])} — "
+                     "действие ждёт нажатия кнопки, модель его выполнить не может")
         st.rerun()
 
     if st.session_state.pending:
         card = st.session_state.pending
         with st.container(border=True):
-            st.warning(f"**Подтвердите добавление в календарь** — {card['country']}, вылет {card['trip_start']} "
+            st.warning(f"**Подтвердите добавление в календарь** — {card['country']}, вылет {ru_date(card['trip_start'])} "
                        f"({card['basis']}: {card['processing_median_days']} дн.). {card.get('note', '')}")
-            st.table(pd.DataFrame(card["events"]).rename(columns={"date": "Дата", "title": "Событие"}))
+            st.table(pd.DataFrame([{"Дата": ru_date(e["date"], weekday=True), "Событие": e["title"]}
+                                   for e in card["events"]]).set_index("Дата"))
             b1, b2 = st.columns(2)
             if b1.button("✅ Добавить", width="stretch"):
-                st.session_state.trace.append(("confirm_decision", "пользователь нажал «Добавить»"))
+                ui_event("пользователь нажал «Добавить»")
                 handle(lambda: agent.resume(True))
             if b2.button("✖ Отмена", width="stretch"):
-                st.session_state.trace.append(("confirm_decision", "пользователь нажал «Отмена»"))
+                ui_event("пользователь нажал «Отмена»")
                 handle(lambda: agent.resume(False))
 
     if q := st.chat_input("Например: лечу в Испанию 2027-03-20, когда подавать?", disabled=bool(st.session_state.pending)):
         tools.FAULTS.clear()
         if fault != "нет":
             tools.FAULTS["get_country_metrics"] = ["timeout"] * (1 if "×1" in fault else 2)
-            st.session_state.trace.append(("fault_injected", fault))
+            ui_event(f"подменён сбой: {fault}")
             st.session_state.reset_fault = True
         st.session_state.history.append(("user", q))
         handle(lambda: agent.ask(q))
 
-    with st.expander("Трасса агента (шаги, вызовы, ошибки)"):
-        for t in st.session_state.trace[-30:]:
-            st.code(json.dumps(t, ensure_ascii=False, default=str)[:600])
+    with st.expander("Трасса агента (шаги, вызовы, результаты, токены, стоимость)"):
+        tot = st.session_state.trace.totals()
+        cost = f", ≈ {tot['cost_rub']:.4f} ₽" if tot["cost_rub"] is not None else ""
+        st.caption(f"За сессию: вызовов модели {tot['steps']}, инструментов {tot['tool_calls']}, "
+                   f"токенов {tot['total_tokens']}{cost}")
+        st.code("\n".join(format_steps(st.session_state.trace.steps)[-60:]) or "пока пусто", language=None)

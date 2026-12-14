@@ -38,6 +38,15 @@ service:
     demo-token-alice: alice
     demo-token-bob: bob
 
+pricing:
+  # Цена генерации за 1 млн токенов (вход + выход), ₽ с НДС, для пересчёта токенов в рубли в trace и отчёте evals.
+  # Источник: developers.sber.ru/docs/ru/gigachat/models/gigachat-2-max (декабрь 2026). Нет цены — в trace null.
+  rub_per_1m_tokens:
+    GigaChat-2-Max: 650
+    GigaChat-2-Pro: 500
+    GigaChat-2: 65
+    mock: 0
+
 judge:
   provider: gigachat
   model: GigaChat-2-Max

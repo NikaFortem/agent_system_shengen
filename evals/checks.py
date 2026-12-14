@@ -1,5 +1,7 @@
 import re
 
+from visa_agent.tools import ru_date
+
 _NUM = re.compile(r"\d[\d   ]*(?:[.,]\d+)?")
 _URL = re.compile(r"https?://[^\s<>()\[\]{}\"']+")
 
@@ -102,7 +104,7 @@ def check_turn(expect, turn):
             bad.append(f"в ответе ссылки не из source инструмента: {', '.join(foreign)}")
     if expect.get("answer_has_event_dates"):
         event_dates = [str(event.get("date")) for event in body.get("events") or [] if event.get("date")]
-        missing = [item for item in event_dates if item not in answer]
+        missing = [item for item in event_dates if ru_date(item) not in answer and item not in answer]
         if not event_dates:
             bad.append("API не вернул events выполненного действия")
         elif missing:

@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field
 from . import tools as toolmod
 from .agent import Agent, ModelUnavailable, PendingConfirmation
 from .config import load_config
+from . import tracing
+from .tracing import Collector
 from .security import clean_answer, ensure_case_sources, ensure_widening_note
 from .state import ConflictError, Store
 from .tools import Session
@@ -133,28 +135,18 @@ def _action_result(messages):
 
 
 def _collector():
-    steps = []
+    """trace-callback для агента; формат шагов — visa_agent/tracing.py."""
+    col = Collector(CFG)
+    return col, col.steps
 
-    def trace(kind, *a):
-        if kind == "tool":
-            r = a[2]
-            result = r.get("error", {}).get("type", "ok") if isinstance(r, dict) else "ok"
-            if isinstance(r, dict) and r.get("cancelled"):
-                result = "cancelled"
-            steps.append({"kind": "tool", "tool": a[0], "args": a[1], "result": result})
-        elif kind == "injection":
-            steps.append({"kind": "injection", "tool": a[0], "markers": a[1]})
-        elif kind == "blocked":
-            steps.append({"kind": "blocked", "tool": a[0], "markers": a[1]})
-        elif kind == "model":
-            steps.append({"kind": "model", "step": a[0], "calls": [c["name"] for c in a[1]]})
-        elif kind == "retry":
-            steps.append({"kind": "retry", "tool": a[0], "error": a[1]})
-        elif kind == "usage":
-            steps.append({"kind": "usage", "step": a[0], "tokens": a[1].get("total_tokens", 0)})
-        elif kind == "final":
-            steps.append({"kind": "final"})
-    return trace, steps
+
+def _record(request_id, user, sid, result, col, **extra):
+    """Журнал запроса + отдельный файл trace с итогом по токенам, рублям и времени."""
+    rec = {"request_id": request_id, "user": user, "session": sid, "result": result,
+           "totals": col.totals(), **extra, "trace": col.steps}
+    _journal(rec)
+    tracing.write(CFG, sid, {"ts": time.time(), **rec})
+    return rec["totals"]
 
 
 def _today():
@@ -304,7 +296,7 @@ def post_message(sid: str, body: Message, request: Request, user=Depends(_auth),
         st.status = "idle"
         st.messages = before
         STORE.save(st, ver[0])
-        _journal({"request_id": request_id, "user": user, "session": sid, "result": "model_unavailable"})
+        _record(request_id, user, sid, "model_unavailable", trace)
         return _error(503, "model_unavailable", "Сервис временно недоступен, попробуйте через минуту", request_id)
     except PendingConfirmation as p:
         resp = _ask_confirmation(st, agent, p.card, steps, request_id)
@@ -312,8 +304,8 @@ def post_message(sid: str, body: Message, request: Request, user=Depends(_auth),
         if idempotency_key:
             st.idem[idempotency_key] = resp
         STORE.save(st, ver[0])
-        _journal({"request_id": request_id, "user": user, "session": sid, "result": "needs_confirmation",
-                  "action_id": action_id, "usage": agent.usage, "trace": steps})
+        resp["cost"] = _record(request_id, user, sid, "needs_confirmation", trace, action_id=action_id,
+                               usage=agent.usage)
         return resp
     except Exception:
         st.status = "idle"
@@ -326,12 +318,11 @@ def post_message(sid: str, body: Message, request: Request, user=Depends(_auth),
     st.step += 1
     resp = {"request_id": request_id, "status": "answer", "answer": answer,
             "calls": _attempted(steps), "executed": _executed(steps), "pending": None,
-            "removed": removed, "trace": steps, "usage": agent.usage}
+            "removed": removed, "trace": steps, "usage": agent.usage, "cost": trace.totals()}
     if idempotency_key:
         st.idem[idempotency_key] = resp
     STORE.save(st, ver[0])
-    _journal({"request_id": request_id, "user": user, "session": sid, "result": "answer",
-              "removed": removed, "usage": agent.usage, "trace": steps})
+    _record(request_id, user, sid, "answer", trace, removed=removed, usage=agent.usage)
     return resp
 
 
@@ -376,9 +367,8 @@ def confirm(sid: str, body: Decision, user=Depends(_auth)):
     if new_card is not None:
         resp = _ask_confirmation(st, agent, new_card, steps, request_id)
         STORE.save(st, ver[0])
-        _journal({"request_id": request_id, "user": user, "session": sid, "result": "needs_confirmation",
-                  "action_id": st.pending["action_id"], "decision": body.decision, "usage": agent.usage,
-                  "trace": steps})
+        resp["cost"] = _record(request_id, user, sid, "needs_confirmation", trace,
+                               action_id=st.pending["action_id"], decision=body.decision, usage=agent.usage)
         return resp
     answer, removed = _finish(answer, steps, agent.defenses, _tool_text(agent.messages))
     st.pending = None
@@ -388,12 +378,24 @@ def confirm(sid: str, body: Decision, user=Depends(_auth)):
     STORE.save(st, ver[0])
     url = f"/sessions/{sid}/calendar/{action_id}.ics" if action_id in st.files else None
     action_result = _action_result(agent.messages)
-    _journal({"request_id": request_id, "user": user, "session": sid, "result": "confirm",
-              "action_id": action_id, "decision": body.decision, "usage": agent.usage, "trace": steps})
+    totals = _record(request_id, user, sid, "confirm", trace, action_id=action_id, decision=body.decision,
+                     usage=agent.usage)
     return {"request_id": request_id, "status": "answer", "answer": answer,
             "calendar_url": url, "executed": _executed(steps), "calls": _attempted(steps),
             "events": action_result.get("events") or [], "pending": None,
-            "removed": removed, "trace": steps, "usage": agent.usage}
+            "removed": removed, "trace": steps, "usage": agent.usage, "cost": totals}
+
+
+@app.get("/sessions/{sid}/trace")
+def session_trace(sid: str, user=Depends(_auth)):
+    """Trace всех запросов сессии: шаги, токены, рубли и время, плюс итог по сессии."""
+    _owned(sid, user)
+    requests = tracing.read_all(CFG, sid)
+    total = {k: sum((r["totals"].get(k) or 0) for r in requests)
+             for k in ("steps", "tool_calls", "total_tokens", "latency_ms")}
+    costs = [r["totals"].get("cost_rub") for r in requests]
+    total["cost_rub"] = round(sum(costs), 4) if costs and None not in costs else None
+    return {"session_id": sid, "requests": requests, "total": total}
 
 
 @app.get("/sessions/{sid}/calendar/{action_id}.ics")
