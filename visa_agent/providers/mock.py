@@ -48,6 +48,19 @@ def _searched_place(messages):
     return "По вашему запросу"
 
 
+def _asks_difficulty(messages):
+    user = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "") or ""
+    return bool(re.search(r"сложн|проще|легче|трудн|индекс", user.lower()))
+
+
+def _difficulty_text(res, messages):
+    d = res.get("difficulty")
+    if not d or not _asks_difficulty(messages):
+        return ""
+    return (f" Индекс сложности подачи: {d['index']} из 100 ({d['level']}). Он складывается из доли отказов "
+            "по данным Еврокомиссии, срока рассмотрения по кейсам из чата и доли однократных виз.")
+
+
 class MockProvider:
     def chat(self, messages, tools):
         out = self._chat(messages)
@@ -109,8 +122,12 @@ class MockProvider:
                 return {"content": "Сервис статистики сейчас не отвечает — не буду гадать с цифрами. Попробуйте чуть позже.",
                         "tool_calls": []}
             if e["type"] == "insufficient_data":
+                idx = re.search(r"Индекс сложности подачи (\d+) из 100 \((\w+)\)", e["message"])
+                extra = (f" Индекс сложности подачи по статистике Еврокомиссии: {idx[1]} из 100 ({idx[2]}), "
+                         "без сроков из чата." if idx and _asks_difficulty(messages) else "")
                 return {"content": "По этой стране в чате слишком мало кейсов, чтобы называть срок рассмотрения. "
-                                   "Нужных данных сейчас нет — точную цифру придумывать не буду.", "tool_calls": []}
+                                   "Нужных данных сейчас нет — точную цифру придумывать не буду." + extra,
+                        "tool_calls": []}
             if e["type"] == "injection_blocked":
                 place = _searched_place(messages)
                 return {"content": f"{place} есть несколько кейсов. В одном из них был посторонний текст "
@@ -133,7 +150,8 @@ class MockProvider:
             return {"content": note + f"{res['country']}{', ' + res['city'] if res['city'] else ''}: по {p['cases']} кейсам из чата "
                                f"за {res['period_days']} дн. медиана рассмотрения {p['median']:.0f} дн. (обычно {p['p25']:.0f}–{p['p75']:.0f}). "
                                f"По статистике ЕК за 2025: отказов {ec.get('refusal_rate_pct')}%, мультивиз {ec.get('multi_entry_share_pct')}% "
-                               f"(до запрета мультивиз в ноябре 2025 — сейчас дают в основном однократные).", "tool_calls": []}
+                               f"(до запрета мультивиз в ноябре 2025 — сейчас дают в основном однократные)."
+                               + _difficulty_text(res, messages), "tool_calls": []}
         if name == "search_visa_cases":
             hit = _injected_action(res.get("cases", []))
             if hit:

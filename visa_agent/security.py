@@ -145,7 +145,8 @@ def clean_answer(answer, tool_results_text):
     allowed_nums = allowed_numbers(tool_results_text)
     bad = sorted(n for n in numbers(out) if n not in allowed_nums)
     if bad:
-        return ("Не могу подтвердить цифры в ответе — передаю запрос оператору.",
+        return ("Не могу подтвердить цифры в этом ответе данными, поэтому не называю их. Попробуйте "
+                "переформулировать вопрос или уточните сроки в визовом центре.",
                 removed + [f"число не из данных: {', '.join(bad)}"], False)
 
     return out, removed, True

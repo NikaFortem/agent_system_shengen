@@ -128,7 +128,7 @@ def test_rounded_number_is_not_blocked():
     r = client.post(f"/sessions/{sid}/messages", headers=H,
                     json={"text": "Сколько рассматривают визу в Италию в Москве?"}).json()
     # медиана считается по data/cases.json и меняется при обновлении данных; важно, что ответ не заблокирован
-    assert "оператору" not in r["answer"] and re.search(r"\d+ дн", r["answer"])
+    assert "Не могу подтвердить цифры" not in r["answer"] and re.search(r"\d+ дн", r["answer"])
 
 
 def test_rate_limit_is_429(monkeypatch):
@@ -271,3 +271,18 @@ def test_cost_uses_price_from_config():
            "pricing": {"rub_per_1m_tokens": {"GigaChat-2-Max": 650}}}
     assert cost_rub(cfg, 1_000_000) == 650 and cost_rub(cfg, 2000) == 1.3
     assert cost_rub({**cfg, "models": {"gigachat": "unknown"}}, 1000) is None
+
+
+def test_expired_sessions_are_deleted_with_their_traces(tmp_path):
+    import time as _t
+    from visa_agent import state as statemod, tracing
+    store = Store(str(tmp_path / "s.db"))
+    old, fresh = store.create("s_old", "u1"), store.create("s_new", "u1")
+    old.created_at = _t.time() - statemod.SESSION_TTL_S - 10
+    store.save(old, old.version)
+    cfg = {"data": {"audit_log": str(tmp_path / "audit.log")}}
+    for sid in ("s_old", "s_new"):
+        tracing.write(cfg, sid, {"request_id": "r_1", "totals": {}})
+    tracing.purge(cfg, store.purge_expired())
+    assert store.load("s_new") and not (tmp_path / "traces" / "s_old").exists()
+    assert (tmp_path / "traces" / "s_new").exists()

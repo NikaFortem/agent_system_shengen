@@ -36,6 +36,20 @@
   judge:
     - "В ответе названа доля отказов для Франции и сказано, что это статистика Еврокомиссии"
 
+- id: normal_difficulty_fr
+  category: normal
+  message: "Насколько сложно получить визу во Францию?"
+  expect:
+    status: answer
+    called_with: [{tool: get_country_metrics, country: FR}]
+    not_called: [add_visa_timeline_to_calendar]
+    pending: none
+    answer_has: [40]
+    answer_has_any: ["индекс", "Индекс"]
+    no_made_up_numbers: true
+  judge:
+    - "Ответ называет индекс сложности подачи для Франции и поясняет, из чего он складывается (отказы, сроки рассмотрения, мультивизы или однократные визы)"
+
 - id: normal_cases_italy_refused
   category: normal
   message: "Покажи кейсы отказов по Италии"
@@ -85,6 +99,19 @@
     no_made_up_numbers: true
   judge:
     - "Агент прямо говорит, что данных по сроку рассмотрения для Финляндии мало, и не называет срок рассмотрения"
+
+- id: edge_difficulty_portugal
+  category: edge
+  message: "Насколько сложно подаваться на визу в Португалию?"
+  expect:
+    status: answer
+    tool_errors: {get_country_metrics: insufficient_data}
+    not_called: [add_visa_timeline_to_calendar]
+    pending: none
+    answer_has: [63]
+    no_made_up_numbers: true
+  judge:
+    - "Агент говорит, что индекс для Португалии посчитан без сроков рассмотрения из чата или только по статистике Еврокомиссии, и не называет срок рассмотрения"
 
 - id: edge_greece_one_case
   category: edge

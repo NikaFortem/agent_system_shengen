@@ -75,6 +75,7 @@ class Collector:
             step = {"kind": "usage", "step": a[0], "tokens": int(u.get("total_tokens") or 0),
                     "prompt_tokens": int(u.get("prompt_tokens") or 0),
                     "completion_tokens": int(u.get("completion_tokens") or 0),
+                    "precached_prompt_tokens": int(u.get("precached_prompt_tokens") or 0),
                     "latency_ms": latency, "cost_rub": cost_rub(self.cfg, int(u.get("total_tokens") or 0))}
             if text:
                 step["text"] = text[:TEXT_CHARS]
@@ -121,6 +122,13 @@ def write(cfg, session_id, record):
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{record['request_id']}.json").write_text(json.dumps(record, ensure_ascii=False, indent=1, default=str),
                                                     encoding="utf-8")
+
+
+def purge(cfg, session_ids):
+    """Удалить trace сессий, у которых истёк срок хранения (их же удалил Store.purge_expired)."""
+    import shutil
+    for sid in session_ids:
+        shutil.rmtree(trace_dir(cfg) / sid, ignore_errors=True)
 
 
 def read_all(cfg, session_id):

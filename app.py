@@ -12,7 +12,8 @@ import streamlit as st
 from visa_agent import tools
 from visa_agent.agent import Agent, PendingConfirmation
 from visa_agent.config import load_config
-from visa_agent.data import COUNTRY_NAMES, COUNTRY_RU
+from visa_agent.data import CITY_EC, COUNTRY_NAMES, COUNTRY_RU, VisaStore
+from visa_agent.difficulty import FORMULA, WEIGHTS, difficulty
 from visa_agent.tools import Session, ru_date
 from visa_agent.tracing import Collector, format_steps
 
@@ -27,8 +28,21 @@ def load_frames():
     return cases, ec
 
 
+@st.cache_resource
+def load_store():
+    return VisaStore(cfg["data"]["cases"], cfg["data"]["ec_stats"])
+
+
+@st.cache_data
+def difficulty_table(today):
+    """Индекс по всем странам со статистикой ЕК. Тот же код, что у агента (visa_agent/difficulty.py)."""
+    return {code: difficulty(load_store(), code, today) for code in COUNTRY_NAMES}
+
+
 cases_all, ec = load_frames()
-tab_dash, tab_chat = st.tabs(["📊 Дашборд", "💬 Чат с агентом"])
+DIFF = {k: v for k, v in difficulty_table(date.today()).items() if v}
+OUTCOME_RU = {"approved": "одобрено", "refused": "отказ", "mixed": "разные решения в семье"}
+tab_dash, tab_country, tab_chat = st.tabs(["📊 Дашборд", "🌍 Страна", "💬 Чат с агентом"])
 
 # ------------------------------------------------------------------ дашборд
 with tab_dash:
@@ -50,7 +64,8 @@ with tab_dash:
             rows.append({"Страна": COUNTRY_RU[code], "Заявлений 2025": int(r.applications),
                          "Отказов, %": r["Отказов, %"], "Мультивиз, %": r["Мультивиз, %"],
                          "Медиана рассмотрения, дн.": proc.loc[code, "median"] if code in proc.index and proc.loc[code, "count"] >= 5 else None,
-                         "Кейсов в чате": int(proc.loc[code, "count"]) if code in proc.index else 0})
+                         "Кейсов в чате": int(proc.loc[code, "count"]) if code in proc.index else 0,
+                         "Индекс сложности": DIFF[code]["index"] if code in DIFF else None})
     df = pd.DataFrame(rows).sort_values("Заявлений 2025", ascending=False)
 
     k1, k2, k3, k4 = st.columns(4)
@@ -66,6 +81,20 @@ with tab_dash:
                 .encode(x=alt.X("value:Q", title=title), y=alt.Y("country:N", sort="-x", title=None),
                         tooltip=[alt.Tooltip("country:N", title="Страна"), alt.Tooltip("value:Q", title=title)])
                 .properties(height=alt.Step(34)))          # фиксированная высота строки — подписи не прячутся
+
+    st.subheader("Индекс сложности подачи, 0–100 (больше — сложнее)")
+    idx = df[df["Заявлений 2025"] > 1000].assign(
+        basis=lambda x: x["Страна"].map({COUNTRY_RU[c]: ("с данными чата" if "processing" in v["parts"]
+                                                         else "только ЕК") for c, v in DIFF.items()}))
+    st.altair_chart(alt.Chart(idx).mark_bar().encode(
+        x=alt.X("Индекс сложности:Q", title="Индекс", scale=alt.Scale(domain=[0, 100])),
+        y=alt.Y("Страна:N", sort="-x", title=None),
+        color=alt.Color("basis:N", title="Из чего посчитан", legend=alt.Legend(orient="bottom"),
+                        scale=alt.Scale(range=["#5b8def", "#b8c7e6"])),
+        tooltip=["Страна:N", "Индекс сложности:Q", alt.Tooltip("basis:N", title="Из чего посчитан")])
+        .properties(height=alt.Step(30)), width="stretch")
+    st.caption(f"Страны с числом заявлений из РФ больше 1000. Формула: {FORMULA}. Сроки — за последние 365 дней, "
+               "без фильтра по году выше. Подробно по стране — вкладка «Страна».")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -88,6 +117,76 @@ with tab_dash:
     st.dataframe(view[["posted", "country", "city", "outcome", "submitted", "processing_days", "source", "excerpt"]],
                  hide_index=True, width="stretch",
                  column_config={"source": st.column_config.LinkColumn("Сообщение")})
+
+# ------------------------------------------------------------------ страница страны
+with tab_country:
+    order = sorted(DIFF, key=lambda c: -load_store().ec_stats(c)["applications"])
+    f1, f2 = st.columns([2, 1])
+    code = f1.selectbox("Страна", order, format_func=lambda c: COUNTRY_RU[c], key="country_page")
+    cities = sorted(c for c in cases_all[cases_all.country == code].city.dropna().unique())
+    city = f2.selectbox("Город подачи", ["Все города"] + cities, key="country_city")
+    city = None if city == "Все города" else city
+    d, store = DIFF[code], load_store()
+    ec_country = store.ec_stats(code)
+    st.header(f"{COUNTRY_RU[code]}: индекс сложности {d['index']} из 100 — {d['level']}")
+
+    stats = store.processing_stats(code, city, 365, date.today())
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Индекс сложности", f"{d['index']} / 100")
+    k2.metric(f"Медиана рассмотрения{', ' + city if city else ''}",
+              f"{stats['median']:.0f} дн." if stats["n"] else "нет данных",
+              help="По кейсам из чата за последние 365 дней")
+    k3.metric("Кейсов со сроком за год", stats["n"])
+    k4.metric("Отказов, ЕК 2025", f"{ec_country['refusal_rate_pct']}%")
+    k5.metric("Мультивиз, ЕК 2025", f"{ec_country['multi_entry_share_pct']}%")
+
+    st.subheader("Из чего сложен индекс")
+    names = {"refusals": ("Отказы (ЕК 2025)", lambda p: f"{p['refusal_rate_pct']}%"),
+             "processing": ("Срок рассмотрения (чат, 365 дн., вся страна)",
+                            lambda p: f"{p['median_days']:.0f} дн. по {p['cases']} кейсам"),
+             "single_entry": ("Однократные визы (ЕК 2025)", lambda p: f"мультивиз {p['multi_entry_share_pct']}%")}
+    weight = sum(WEIGHTS[k] for k in d["parts"])
+    st.table(pd.DataFrame([{"Часть": names[k][0], "Значение": names[k][1](d["parts"][k]),
+                            "Балл 0–100": d["parts"][k]["score"], "Вес": f"{WEIGHTS[k] / weight:.2f}"}
+                           for k in ("refusals", "processing", "single_entry") if k in d["parts"]]).set_index("Часть"))
+    st.caption(f"Формула: {FORMULA}. " + " ".join(n[0].upper() + n[1:] + "." for n in d["notes"]))
+
+    country_cases = cases_all[(cases_all.country == code) & (cases_all.city == city if city else True)]
+    c1, c2 = st.columns(2)
+    with c1:
+        st.subheader("Срок рассмотрения по месяцам")
+        by_month = (country_cases.dropna(subset=["processing_days"])
+                    .assign(month=lambda x: x.posted.str[:7])
+                    .groupby("month").processing_days.agg(["median", "count"]).reset_index())
+        if len(by_month):
+            st.altair_chart(alt.Chart(by_month).mark_bar(color="#5b8def").encode(
+                x=alt.X("month:N", title="Месяц отчёта в чате"), y=alt.Y("median:Q", title="Медиана, дн."),
+                tooltip=[alt.Tooltip("month:N", title="Месяц"), alt.Tooltip("median:Q", title="Медиана, дн."),
+                         alt.Tooltip("count:Q", title="Кейсов")]), width="stretch")
+            st.caption("Медиана по отчётам, опубликованным в этом месяце. Месяц с 1–2 кейсами — не тренд.")
+        else:
+            st.info("В чате нет кейсов со сроком рассмотрения по этой стране.")
+    with c2:
+        st.subheader("Консульства в России (ЕК 2025)")
+        rows = ec[ec.schengen_state == COUNTRY_NAMES[code]].copy()
+        rows["Отказов, %"] = (100 * rows.refused / rows.applications).round(1)
+        rows["Мультивиз, %"] = (100 * rows.multiple_entry_issued / rows.issued).round(1)
+        city_ru = {v: k for k, v in CITY_EC.items()}
+        rows["city"] = rows.city.map(lambda c: city_ru.get(c, c.title()))
+        st.dataframe(rows[["city", "applications", "Отказов, %", "Мультивиз, %"]]
+                     .rename(columns={"city": "Город консульства", "applications": "Заявлений"})
+                     .sort_values("Заявлений", ascending=False), hide_index=True, width="stretch")
+
+    st.subheader(f"Последние кейсы из чата ({len(country_cases)})")
+    ru = lambda v: pd.to_datetime(v).strftime("%d.%m.%Y") if isinstance(v, str) else "—"
+    show = country_cases.sort_values("posted", ascending=False).head(20).assign(
+        outcome=lambda x: x.outcome.map(OUTCOME_RU).fillna("—"), city=lambda x: x.city.fillna("—"),
+        posted=lambda x: x.posted.map(ru), submitted=lambda x: x.submitted.map(ru))
+    st.dataframe(show[["posted", "city", "outcome", "submitted", "processing_days", "source", "excerpt"]]
+                 .rename(columns={"posted": "Отчёт", "city": "Город", "outcome": "Решение", "submitted": "Подача",
+                                  "processing_days": "Дней", "excerpt": "Текст"}),
+                 hide_index=True, width="stretch", column_config={"source": st.column_config.LinkColumn("Сообщение")})
+    st.caption("Вопрос по своей ситуации можно задать агенту на вкладке «Чат с агентом».")
 
 # ------------------------------------------------------------------ чат
 with tab_chat:

@@ -22,6 +22,7 @@ from .tools import Session
 
 CFG = load_config()
 STORE = Store(CFG["data"]["state_db"])
+tracing.purge(CFG, STORE.purge_expired())           # срок хранения: старые сессии и их trace удаляются при старте
 HITS = defaultdict(deque)
 
 

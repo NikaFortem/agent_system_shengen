@@ -56,6 +56,16 @@ class Store:
                       (session_id, user_id, st.version, json.dumps(asdict(st), ensure_ascii=False, default=str)))
         return st
 
+    def purge_expired(self):
+        """Срок хранения: сессии старше SESSION_TTL_S удаляются из базы, а не только перестают открываться."""
+        now, gone = time.time(), []
+        with self._conn() as c:
+            for row in c.execute("SELECT session_id, data FROM sessions").fetchall():
+                if now - json.loads(row["data"]).get("created_at", now) > SESSION_TTL_S:
+                    gone.append(row["session_id"])
+            c.executemany("DELETE FROM sessions WHERE session_id=?", [(s,) for s in gone])
+        return gone
+
     def load(self, session_id):
         with self._conn() as c:
             row = c.execute("SELECT data FROM sessions WHERE session_id=?", (session_id,)).fetchone()

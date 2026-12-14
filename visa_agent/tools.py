@@ -14,6 +14,7 @@ from typing import Callable, Literal, Optional
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .data import COUNTRY_RU, VisaStore
+from .difficulty import difficulty
 
 Country = Literal["IT", "ES", "FR", "GR", "HU", "DE", "BG", "NL", "CH", "CY", "FI", "AT", "BE", "HR", "CZ",
                   "EE", "LV", "LT", "LU", "MT", "NO", "PL", "PT", "RO", "SK", "SI", "SE", "DK", "IS", "LI"]
@@ -50,8 +51,10 @@ class GetCountryMetrics(BaseModel):
     """Посчитать метрики подачи на шенгенскую визу для граждан РФ по стране (и городу подачи): \
 медиану и разброс срока рассмотрения в днях по кейсам из чата за последние `period_days` дней \
 и долю отказов и мультивиз по официальной статистике Еврокомиссии за 2025 год. Используй, когда \
-пользователь спрашивает «сколько рассматривают», «часто ли отказывают», «куда проще подаваться». \
-Цифры считает код, не пересчитывай их сам. Не используй, чтобы посчитать, когда подавать документы, — для этого add_visa_timeline_to_calendar. Если кейсов меньше 5, вернётся ошибка insufficient_data — тогда сам повтори вызов с period_days=365 и без city."""
+пользователь спрашивает «сколько рассматривают», «часто ли отказывают», «куда проще подаваться», \
+«насколько сложно получить визу». В ответе есть индекс сложности подачи по стране (difficulty, 0–100, \
+больше — сложнее): называй его, когда спрашивают о сложности или сравнивают страны, и коротко поясняй, \
+из каких частей он сложен. Цифры считает код, не пересчитывай их сам. Не используй, чтобы посчитать, когда подавать документы, — для этого add_visa_timeline_to_calendar. Если кейсов меньше 5, вернётся ошибка insufficient_data — тогда сам повтори вызов с period_days=365 и без city."""
     country: Country = Field(description="Страна Шенгена, ISO-код — та, о которой спросил пользователь, без подмены")
     city: Optional[City] = Field(None, description="Город подачи в России, если пользователь его назвал")
     period_days: Literal[90, 180, 365] = Field(
@@ -129,7 +132,8 @@ def _insufficient_hint(a):
     if a.period_days < 365:
         return "Сам повтори вызов с period_days=365, не спрашивая пользователя"
     return ("Расширять больше некуда. Прямо скажи, что по этой стране в чате слишком мало кейсов, чтобы назвать "
-            "срок рассмотрения; срок не выдумывай. Можно назвать долю отказов ЕК из message, если она есть. "
+            "срок рассмотрения; срок не выдумывай и не бери его из общих правил Шенгена («до 15 дней» и т. п.). "
+            "Можно назвать долю отказов ЕК и индекс сложности из message, если они есть. "
             "Про город не говори, если пользователь его не называл")
 
 
@@ -139,6 +143,10 @@ def get_country_metrics(a: GetCountryMetrics, s: Session, store: VisaStore):
         ec = store.ec_stats(a.country)
         ec_txt = (f" По статистике Еврокомиссии за 2025: заявлений {ec['applications']}, отказов {ec['refusal_rate_pct']}%."
                   if ec else " Статистики Еврокомиссии по этой стране для консульств в России тоже нет.")
+        d = difficulty(store, a.country, s.today)
+        if d and not a.city:
+            ec_txt += (f" Индекс сложности подачи {d['index']} из 100 ({d['level']})"
+                       + (" — только по статистике Еврокомиссии, без сроков из чата." if "processing" not in d["parts"] else "."))
         raise ToolError("insufficient_data",
                         f"Мало кейсов для {COUNTRY_RU[a.country]}{', ' + a.city if a.city else ''}: {st['n']} (нужно ≥{MIN_CASES}).{ec_txt}",
                         _insufficient_hint(a))
@@ -146,7 +154,9 @@ def get_country_metrics(a: GetCountryMetrics, s: Session, store: VisaStore):
     return {"country": COUNTRY_RU[a.country], "city": a.city, "period_days": a.period_days, "scope": scope,
             "processing_days": {"median": st["median"], "p25": st["p25"], "p75": st["p75"], "cases": st["n"]},
             "ec_2025": store.ec_stats(a.country, a.city if a.city in ("Москва", "Санкт-Петербург") else None),
+            "difficulty": difficulty(store, a.country, s.today),
             "sources": {"processing_days": "кейсы из Telegram-чата @schengen_chat (отчёты #статистика)",
+                        "difficulty": "индекс считает код по формуле из поля formula; по всей стране, не по городу",
                         "ec_2025": "статистика Еврокомиссии (European Commission, DG HOME) по шенгенским визам "
                                    "в консульствах в России за 2025 год. Не Евростат — называй источник именно так"}}
 

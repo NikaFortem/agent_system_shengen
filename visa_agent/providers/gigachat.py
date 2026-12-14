@@ -141,4 +141,6 @@ def _usage(j):
     u = j.get("usage") or {}
     return {"prompt_tokens": int(u.get("prompt_tokens") or 0),
             "completion_tokens": int(u.get("completion_tokens") or 0),
-            "total_tokens": int(u.get("total_tokens") or 0)}
+            "total_tokens": int(u.get("total_tokens") or 0),
+            # GigaChat кэширует начало запроса: такие токены приходят отдельно, а prompt_tokens бывает 1–20
+            "precached_prompt_tokens": int(u.get("precached_prompt_tokens") or 0)}
