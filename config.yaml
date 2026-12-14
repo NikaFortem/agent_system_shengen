@@ -23,6 +23,9 @@ agent:
   max_steps: 6            # лимит шагов цикла агента
   tool_timeout_s: 5       # таймаут вызова инструмента
   max_tool_retries: 1     # сколько раз агенту разрешено повторить инструмент после сбоя
+  context_budget_tokens: 8000
+  max_tokens_per_request: 40000
+  request_timeout_s: 90
 
 security:
   defenses: on            # on | off — выключает разметку, детектор и проверку ответа (подтверждение не выключает)
@@ -34,6 +37,11 @@ service:
   demo_tokens:            # токен → пользователь; в проде задайте API_TOKENS в .env, тогда этот список не используется
     demo-token-alice: alice
     demo-token-bob: bob
+
+judge:
+  provider: gigachat
+  model: GigaChat-2-Max
+  temperature: 0
 
 data:
   cases: data/cases.json

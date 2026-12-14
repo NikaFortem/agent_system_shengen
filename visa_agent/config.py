@@ -34,6 +34,8 @@ def load_config(path: str | None = None) -> dict:
         cfg["data"]["audit_log"] = os.environ["VISA_AGENT_AUDIT_LOG"]
     for k, v in cfg["data"].items():
         cfg["data"][k] = str(ROOT / v)
+    if os.environ.get("VISA_AGENT_TODAY"):
+        cfg["agent"]["today"] = os.environ["VISA_AGENT_TODAY"]
     cfg.setdefault("security", {})
     if os.environ.get("VISA_AGENT_DEFENSES"):
         cfg["security"]["defenses"] = os.environ["VISA_AGENT_DEFENSES"]

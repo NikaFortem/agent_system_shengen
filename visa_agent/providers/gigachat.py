@@ -13,6 +13,9 @@ import uuid
 import httpx
 
 
+_TOKEN_CACHE = {}
+
+
 class ProviderError(RuntimeError):
     pass
 
@@ -53,22 +56,44 @@ class GigaChatProvider:
         self._token, self._exp = None, 0
 
     def _req(self, method, url, **kw):
-        try:
-            r = httpx.request(method, url, verify=self.verify, timeout=60, **kw)
-        except httpx.ConnectError as e:
-            raise ProviderError(f"Нет соединения с {url}: {e}. Если это ошибка SSL — поставьте verify_ssl: false "
-                                f"или путь к сертификату НУЦ Минцифры в config.yaml") from e
-        if r.status_code >= 400:
+        retryable = {429, 500, 502, 503, 504}
+        last_error = None
+        for attempt in range(4):
+            try:
+                r = httpx.request(method, url, verify=self.verify, timeout=60, **kw)
+            except (httpx.ConnectError, httpx.TimeoutException) as e:
+                last_error = e
+                if attempt < 3:
+                    time.sleep(0.75 * (2 ** attempt))
+                    continue
+                raise ProviderError(f"Нет соединения с {url}: {e}. Если это ошибка SSL — поставьте verify_ssl: false "
+                                    f"или путь к сертификату НУЦ Минцифры в config.yaml") from e
+            if r.status_code < 400:
+                return r.json()
+            if r.status_code in retryable and attempt < 3:
+                retry_after = r.headers.get("Retry-After")
+                try:
+                    delay = float(retry_after) if retry_after else 0.75 * (2 ** attempt)
+                except ValueError:
+                    delay = 0.75 * (2 ** attempt)
+                time.sleep(min(delay, 8.0))
+                continue
             raise ProviderError(f"GigaChat {r.status_code} на {url}: {r.text[:300]}")
-        return r.json()
+        raise ProviderError(f"GigaChat не ответил на {url}: {last_error}")
 
     def token(self):
         if self._token and time.time() < self._exp - 60:
+            return self._token
+        cache_key = (self.oauth_url, self.scope, self.auth_key)
+        cached = _TOKEN_CACHE.get(cache_key)
+        if cached and time.time() < cached[1] - 60:
+            self._token, self._exp = cached
             return self._token
         j = self._req("POST", self.oauth_url, data={"scope": self.scope},
                       headers={"Authorization": f"Basic {self.auth_key}", "RqUID": str(uuid.uuid4()),
                                "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
         self._token, self._exp = j["access_token"], j["expires_at"] / 1000
+        _TOKEN_CACHE[cache_key] = (self._token, self._exp)
         return self._token
 
     def models(self):
@@ -102,4 +127,18 @@ class GigaChatProvider:
                 except json.JSONDecodeError:
                     pass                                # пусть execute_tool вернёт validation
             calls.append({"id": f"call_{uuid.uuid4().hex[:8]}", "name": fc["name"], "arguments": args})
-        return {"content": msg.get("content"), "tool_calls": calls}
+        return {"content": msg.get("content"), "tool_calls": calls, "usage": _usage(j)}
+
+    def complete(self, messages, temperature=0.0):
+        body = {"model": self.model, "messages": [{"role": m["role"], "content": m["content"]} for m in messages],
+                "temperature": temperature}
+        j = self._req("POST", f"{self.api_url}/chat/completions", json=body,
+                      headers={"Authorization": f"Bearer {self.token()}"})
+        return {"content": j["choices"][0]["message"].get("content") or "", "usage": _usage(j)}
+
+
+def _usage(j):
+    u = j.get("usage") or {}
+    return {"prompt_tokens": int(u.get("prompt_tokens") or 0),
+            "completion_tokens": int(u.get("completion_tokens") or 0),
+            "total_tokens": int(u.get("total_tokens") or 0)}

@@ -33,4 +33,17 @@ class OpenAICompatProvider:
             except json.JSONDecodeError:
                 args = c.function.arguments          # пусть execute_tool вернёт validation
             calls.append({"id": c.id, "name": c.function.name, "arguments": args})
-        return {"content": msg.content, "tool_calls": calls}
+        return {"content": msg.content, "tool_calls": calls, "usage": _usage(r)}
+
+    def complete(self, messages, temperature=0.0):
+        r = self.client.chat.completions.create(
+            model=self.model, messages=[{"role": m["role"], "content": m["content"]} for m in messages],
+            temperature=temperature, timeout=60)
+        return {"content": r.choices[0].message.content or "", "usage": _usage(r)}
+
+
+def _usage(r):
+    u = getattr(r, "usage", None)
+    return {"prompt_tokens": getattr(u, "prompt_tokens", 0) or 0,
+            "completion_tokens": getattr(u, "completion_tokens", 0) or 0,
+            "total_tokens": getattr(u, "total_tokens", 0) or 0}

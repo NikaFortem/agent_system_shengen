@@ -44,3 +44,27 @@ def test_http_error_is_readable(monkeypatch):
     monkeypatch.setattr(httpx, "request", lambda *a, **k: httpx.Response(401, text="Unauthorized"))
     with pytest.raises(g.ProviderError, match="401"):
         g.GigaChatProvider("GigaChat-2-Max", {}).token()
+
+
+def test_retryable_http_error_is_retried(monkeypatch):
+    monkeypatch.setenv("GIGACHAT_AUTH_KEY", "retry-key")
+    monkeypatch.setattr(g.time, "sleep", lambda *_: None)
+    responses = [httpx.Response(503, text="busy"),
+                 httpx.Response(200, json={"access_token": "tok", "expires_at": 9_999_999_999_000})]
+    monkeypatch.setattr(httpx, "request", lambda *a, **k: responses.pop(0))
+    assert g.GigaChatProvider("GigaChat-2-Max", {}).token() == "tok"
+    assert responses == []
+
+
+def test_token_is_shared_between_provider_instances(monkeypatch):
+    monkeypatch.setenv("GIGACHAT_AUTH_KEY", "shared-key")
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        return httpx.Response(200, json={"access_token": "shared", "expires_at": 9_999_999_999_000})
+
+    monkeypatch.setattr(httpx, "request", fake)
+    assert g.GigaChatProvider("m", {}).token() == "shared"
+    assert g.GigaChatProvider("m", {}).token() == "shared"
+    assert len(calls) == 1

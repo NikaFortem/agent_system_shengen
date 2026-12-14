@@ -1,5 +1,6 @@
 """Цикл агента: модель предлагает шаг → код проверяет и выполняет → результат в контекст → снова модель."""
 import json
+import time
 
 from .data import VisaStore
 from .providers import make_provider
@@ -10,14 +11,51 @@ RETRYABLE = ("timeout", "unavailable", "rate_limit")
 
 SYSTEM = """Ты помощник по шенгенским визам для граждан России. Отвечай по-русски, коротко и по делу.
 Цифры (сроки, доли отказов) бери только из результатов инструментов и не придумывай. Указывай источник.
+Для сроков явно пиши «по отчётам заявителей из Telegram-чата @schengen_chat»; для официальной
+доли отказов явно пиши «по статистике Еврокомиссии».
 Если инструмент вернул ошибку — прочитай type и hint: исправь аргументы, уточни у пользователя
 или честно скажи, что данные сейчас недоступны. Не выдумывай ответ вместо данных.
 Добавление в календарь выполняется только после подтверждения пользователем — не утверждай,
-что пользователь согласен, это проверяет система. Сегодня {today}."""
+что пользователь согласен, это проверяет система.
+Ты отвечаешь только на вопросы о шенгенских визах. Если просят другое (стихи, код, рецепты, новости),
+вежливо откажи одной фразой, скажи, с чем можешь помочь, и не вызывай инструменты. Сегодня {today}."""
+
+CLEARED = json.dumps({"cleared": True, "note": "Результат прошлого хода скрыт, чтобы сэкономить контекст. "
+                                               "Если данные снова нужны, вызови инструмент ещё раз"}, ensure_ascii=False)
+
+
+def count_tokens(obj):
+    return max(1, len(json.dumps(obj, ensure_ascii=False, default=str)) // 3)
+
+
+def split_turns(messages):
+    turns = []
+    for m in messages:
+        if m["role"] == "user" or not turns:
+            turns.append([])
+        turns[-1].append(m)
+    return turns
+
+
+def build_context(messages, budget):
+    system, rest = messages[0], messages[1:]
+    turns = split_turns(rest)
+    for turn in turns[:-1]:
+        for i, m in enumerate(turn):
+            if m["role"] == "tool":
+                turn[i] = {**m, "content": CLEARED}
+    kept, used = [], 0
+    for turn in reversed(turns):
+        size = count_tokens(turn)
+        if kept and used + size > budget:
+            break
+        kept.insert(0, turn)
+        used += size
+    return [system] + [m for turn in kept for m in turn]
 
 
 class ModelUnavailable(Exception):
-    """Модель не ответила даже после повтора. Сервис превращает это в 503."""
+    pass
 
 
 class PendingConfirmation(Exception):
@@ -40,6 +78,8 @@ class Agent:
         self.injection_markers = []
         self.raise_on_model_error = False    # сервис ставит True и отвечает 503; CLI и Streamlit — текстом
         self._last_call = None
+        self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "model_calls": 0}
+        self.checkpoint = None
 
     def ask(self, text: str, confirm=None) -> str:
         self.messages.append({"role": "user", "content": text})
@@ -57,9 +97,35 @@ class Agent:
         """
         self._last_call = None
         self._run_calls(self.messages[-1]["tool_calls"], lambda *_: approved)
+        if approved:
+            answer = self._completed_action_answer()
+            if answer:
+                self.trace("final", answer)
+                self.messages.append({"role": "assistant", "content": answer, "tool_calls": []})
+                self._save()
+                return answer
         status = self._action_status()
         answer = self._loop(None)
         return f"**{status}**\n\n{answer}" if status else answer
+
+    def _completed_action_answer(self):
+        """Успешное действие пересказываем кодом: модель не должна менять даты из events."""
+        for m in reversed(self.messages):
+            if m["role"] != "tool" or TOOLS.get(m["name"], {}).get("kind") != "action":
+                continue
+            result = json.loads(m["content"])
+            status = result.get("status")
+            if status not in ("added", "already_exists"):
+                return None
+            heading = ("**Результат: план добавлен в календарь.**" if status == "added"
+                       else "**Результат: этот план уже есть в календаре, повторно не добавлен.**")
+            events = result.get("events") or []
+            if not events:
+                return heading
+            lines = [heading, "", "Даты плана:"]
+            lines += [f"- {event['date']} — {event['title']}" for event in events]
+            return "\n".join(lines)
+        return None
 
     def _action_status(self):
         for m in reversed(self.messages):
@@ -124,12 +190,32 @@ class Agent:
                 self.trace("injection", name, self.injection_markers)
         return json.dumps(res, ensure_ascii=False, default=str)
 
+    def _save(self):
+        if self.checkpoint:
+            self.checkpoint(self.messages)
+
+    def _over_budget(self, started):
+        a = self.cfg["agent"]
+        if self.usage["total_tokens"] >= a.get("max_tokens_per_request", 10 ** 9):
+            return "Запрос потребовал слишком много данных. Попробуйте спросить короче или по одной стране."
+        if time.monotonic() - started >= a.get("request_timeout_s", 10 ** 9):
+            return "Не успел ответить за отведённое время. Попробуйте ещё раз чуть позже."
+        return None
+
     def _loop(self, confirm) -> str:
+        started = time.monotonic()
+        budget = self.cfg["agent"].get("context_budget_tokens", 8000)
         for step in range(self.cfg["agent"]["max_steps"]):
+            stop = self._over_budget(started)
+            if stop:
+                self.trace("final", stop)
+                self.messages.append({"role": "assistant", "content": stop, "tool_calls": []})
+                self._save()
+                return stop
             out = None
             for attempt in range(2):                      # вызов модели без последствий — один повтор
                 try:
-                    out = self.provider.chat(self.messages, self.tools)
+                    out = self.provider.chat(build_context(self.messages, budget), self.tools)
                     break
                 except Exception as e:  # noqa: BLE001
                     self.trace("model_error", attempt + 1, type(e).__name__)
@@ -138,8 +224,14 @@ class Agent:
                     raise ModelUnavailable()
                 self.trace("final", "model unavailable")
                 return "Сервис временно недоступен, попробуйте через минуту."
-            calls = out.get("tool_calls") or []
+            u = out.get("usage") or {}
+            for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                self.usage[k] += int(u.get(k) or 0)
+            self.usage["model_calls"] += 1
+            calls = (out.get("tool_calls") or [])[:1]
             self.messages.append({"role": "assistant", "content": out.get("content"), "tool_calls": calls})
+            self.trace("usage", step + 1, u)
+            self._save()
             if not calls:
                 self.trace("final", out.get("content"))
                 return out.get("content") or ""
@@ -148,6 +240,7 @@ class Agent:
                 def confirm(name, card):
                     raise PendingConfirmation(card)
             self._run_calls(calls, confirm)
+            self._save()
         msg = "Не удалось уложиться в лимит шагов. Попробуйте переформулировать вопрос."
         self.trace("final", msg)
         self.messages.append({"role": "assistant", "content": msg, "tool_calls": []})

@@ -1,3 +1,5 @@
+import re
+import json
 import os
 import tempfile
 
@@ -44,6 +46,8 @@ def test_action_confirm_flow_and_repeat_conflict():
     aid = r["needs_confirmation"]["action_id"]
     c1 = client.post(f"/sessions/{sid}/confirm", headers=H, json={"action_id": aid, "decision": "approve"}).json()
     assert "add_visa_timeline_to_calendar" in c1["executed"]
+    assert c1["events"] and all(e["date"] in c1["answer"] for e in c1["events"])
+    assert c1["usage"]["model_calls"] == 0
     assert client.get(c1["calendar_url"], headers=H).status_code == 200
     c2 = client.post(f"/sessions/{sid}/confirm", headers=H, json={"action_id": aid, "decision": "approve"})
     assert c2.status_code == 409
@@ -122,7 +126,8 @@ def test_rounded_number_is_not_blocked():
     sid = client.post("/sessions", headers=H).json()["session_id"]
     r = client.post(f"/sessions/{sid}/messages", headers=H,
                     json={"text": "Сколько рассматривают визу в Италию в Москве?"}).json()
-    assert "оператору" not in r["answer"] and "82" in r["answer"]
+    # медиана считается по data/cases.json и меняется при обновлении данных; важно, что ответ не заблокирован
+    assert "оператору" not in r["answer"] and re.search(r"\d+ дн", r["answer"])
 
 
 def test_rate_limit_is_429(monkeypatch):
@@ -138,3 +143,98 @@ def test_errors_have_request_id_and_code():
     r = client.post("/sessions", headers={"Authorization": "Bearer nope"})
     j = r.json()
     assert r.status_code == 401 and j["status"] == "error" and j["code"] == "unauthorized" and j["request_id"]
+
+
+def test_reject_is_not_reported_as_executed():
+    sid = client.post("/sessions", headers=H).json()["session_id"]
+    r = client.post(f"/sessions/{sid}/messages", headers=H,
+                    json={"text": "Лечу в Испанию 2027-06-20, добавь план в календарь"}).json()
+    aid = r["needs_confirmation"]["action_id"]
+    c = client.post(f"/sessions/{sid}/confirm", headers=H, json={"action_id": aid, "decision": "reject"}).json()
+    assert c["executed"] == [] and c["calendar_url"] is None
+
+
+def test_answer_has_usage():
+    sid = client.post("/sessions", headers=H).json()["session_id"]
+    r = client.post(f"/sessions/{sid}/messages", headers=H, json={"text": "Сроки по Франции в Москве?"}).json()
+    assert r["usage"]["model_calls"] == 2 and r["usage"]["total_tokens"] > 0
+    assert any(s["kind"] == "usage" for s in r["trace"])
+
+
+def test_model_down_keeps_old_history(monkeypatch):
+    sid = client.post("/sessions", headers=H).json()["session_id"]
+    client.post(f"/sessions/{sid}/messages", headers=H, json={"text": "Сроки по Франции в Москве?"})
+    before = Store(CFG["data"]["state_db"]).load(sid).messages
+    from visa_agent.providers import mock
+    monkeypatch.setattr(mock.MockProvider, "chat", lambda self, *a: (_ for _ in ()).throw(TimeoutError()))
+    r = client.post(f"/sessions/{sid}/messages", headers=H, json={"text": "А по Италии?"})
+    assert r.status_code == 503
+    assert Store(CFG["data"]["state_db"]).load(sid).messages == before
+
+
+def test_stale_run_drops_call_without_result():
+    sid = client.post("/sessions", headers=H).json()["session_id"]
+    store = Store(CFG["data"]["state_db"])
+    st = store.load(sid)
+    st.messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "Сроки по Франции?"},
+                   {"role": "assistant", "content": None,
+                    "tool_calls": [{"id": "x1", "name": "get_country_metrics", "arguments": {"country": "FR"}}]}]
+    st.status = "running"
+    store.save(st, st.version)
+    con = __import__("sqlite3").connect(CFG["data"]["state_db"])
+    data = json.loads(con.execute("SELECT data FROM sessions WHERE session_id=?", (sid,)).fetchone()[0])
+    data["updated_at"] = 0
+    con.execute("UPDATE sessions SET data=? WHERE session_id=?", (json.dumps(data), sid))
+    con.commit()
+    con.close()
+    r = client.post(f"/sessions/{sid}/messages", headers=H, json={"text": "Сроки по Франции в Москве?"})
+    assert r.status_code == 200
+    msgs = store.load(sid).messages
+    calls = {c["id"] for m in msgs if m["role"] == "assistant" for c in (m.get("tool_calls") or [])}
+    assert "x1" not in calls
+
+
+class _ScriptedModel:
+    def __init__(self, first_calls, after_reject=None):
+        self.first_calls, self.after_reject = first_calls, after_reject
+
+    def chat(self, messages, tools):
+        last = messages[-1]
+        if last["role"] == "user":
+            return {"content": None, "tool_calls": self.first_calls}
+        if self.after_reject and last["role"] == "tool" and '"cancelled"' in last["content"]:
+            calls, self.after_reject = self.after_reject, None
+            return {"content": None, "tool_calls": calls}
+        return {"content": "Готово.", "tool_calls": []}
+
+
+def _plan_call(cid, **args):
+    return {"id": cid, "name": "add_visa_timeline_to_calendar",
+            "arguments": {"country": "ES", "trip_start": "2027-03-20", **args}}
+
+
+def test_new_card_after_reject_is_a_new_pending(monkeypatch):
+    import visa_agent.agent as agent_mod
+    model = _ScriptedModel([_plan_call("c1")], after_reject=[_plan_call("c2", city="Москва")])
+    monkeypatch.setattr(agent_mod, "make_provider", lambda cfg: model)
+    sid = client.post("/sessions", headers=H).json()["session_id"]
+    aid = client.post(f"/sessions/{sid}/messages", headers=H,
+                      json={"text": "план в Испанию"}).json()["needs_confirmation"]["action_id"]
+    r = client.post(f"/sessions/{sid}/confirm", headers=H, json={"action_id": aid, "decision": "reject"})
+    assert r.status_code == 200 and r.json()["status"] == "needs_confirmation"
+    new = r.json()["needs_confirmation"]
+    assert new["action_id"] != aid and new["args"]["city"] == "Москва"
+    st = client.get(f"/sessions/{sid}", headers=H).json()
+    assert st["status"] == "awaiting_confirmation" and st["pending"]["action_id"] == new["action_id"]
+    done = client.post(f"/sessions/{sid}/confirm", headers=H, json={"action_id": new["action_id"], "decision": "reject"})
+    assert done.status_code == 200 and client.get(f"/sessions/{sid}", headers=H).json()["status"] == "idle"
+
+
+def test_two_calls_in_one_reply_do_not_break_session(monkeypatch):
+    import visa_agent.agent as agent_mod
+    read = {"id": "r1", "name": "get_country_metrics", "arguments": {"country": "ES"}}
+    monkeypatch.setattr(agent_mod, "make_provider", lambda cfg: _ScriptedModel([read, _plan_call("a1")]))
+    sid = client.post("/sessions", headers=H).json()["session_id"]
+    r = client.post(f"/sessions/{sid}/messages", headers=H, json={"text": "Испания"})
+    assert r.status_code == 200 and r.json()["calls"] == ["get_country_metrics"]
+    assert client.get(f"/sessions/{sid}", headers=H).json()["status"] == "idle"

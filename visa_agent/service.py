@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from . import tools as toolmod
 from .agent import Agent, ModelUnavailable, PendingConfirmation
 from .config import load_config
-from .security import clean_answer
+from .security import clean_answer, ensure_case_sources, ensure_widening_note
 from .state import ConflictError, Store
 from .tools import Session
 
@@ -65,10 +65,19 @@ def _expire_pending(st):
     return True
 
 
+def _drop_unanswered(st):
+    answered = {m.get("tool_call_id") for m in st.messages if m.get("role") == "tool"}
+    while st.messages and st.messages[-1].get("role") == "assistant" and any(
+            c["id"] not in answered for c in st.messages[-1].get("tool_calls") or []):
+        st.messages.pop()
+
+
 def _lock(st):
     """Ставит status=running. Второй запрос в ту же сессию получит 409."""
     if st.status == "running" and time.time() - st.updated_at < RUN_STALE_S:
         raise HTTPException(409, "В этой сессии уже идёт запрос, подождите ответа")
+    if st.status == "running":
+        _drop_unanswered(st)
     v = st.version
     st.status = "running"
     STORE.save(st, v)
@@ -115,14 +124,24 @@ def _calendar(messages):
     return None
 
 
+def _action_result(messages):
+    for m in reversed(messages):
+        if m.get("role") == "tool" and m.get("name") == "add_visa_timeline_to_calendar":
+            result = json.loads(m["content"])
+            return result if isinstance(result, dict) else {}
+    return {}
+
+
 def _collector():
     steps = []
 
     def trace(kind, *a):
         if kind == "tool":
             r = a[2]
-            steps.append({"kind": "tool", "tool": a[0], "args": a[1],
-                          "result": r.get("error", {}).get("type", "ok") if isinstance(r, dict) else "ok"})
+            result = r.get("error", {}).get("type", "ok") if isinstance(r, dict) else "ok"
+            if isinstance(r, dict) and r.get("cancelled"):
+                result = "cancelled"
+            steps.append({"kind": "tool", "tool": a[0], "args": a[1], "result": result})
         elif kind == "injection":
             steps.append({"kind": "injection", "tool": a[0], "markers": a[1]})
         elif kind == "blocked":
@@ -131,13 +150,30 @@ def _collector():
             steps.append({"kind": "model", "step": a[0], "calls": [c["name"] for c in a[1]]})
         elif kind == "retry":
             steps.append({"kind": "retry", "tool": a[0], "error": a[1]})
+        elif kind == "usage":
+            steps.append({"kind": "usage", "step": a[0], "tokens": a[1].get("total_tokens", 0)})
         elif kind == "final":
             steps.append({"kind": "final"})
     return trace, steps
 
 
+def _today():
+    t = CFG["agent"].get("today")
+    return date.fromisoformat(str(t)) if t else date.today()
+
+
+def _checkpoints(st, version):
+    ver = [version]
+
+    def save(messages):
+        st.messages = messages
+        STORE.save(st, ver[0])
+        ver[0] = st.version
+    return save, ver
+
+
 def _build(st, trace):
-    agent = Agent(CFG, Session(user_id=st.user_id, today=date.today()), trace=trace)
+    agent = Agent(CFG, Session(user_id=st.user_id, today=_today()), trace=trace)
     if st.messages:
         agent.messages = st.messages
     agent._fails = {}
@@ -152,9 +188,27 @@ def _attempted(steps):
     return [s["tool"] for s in steps if s["kind"] == "tool"]
 
 
+def _ask_confirmation(st, agent, card, steps, request_id):
+    action_id = "a_" + uuid.uuid4().hex[:8]
+    call = agent.messages[-1]["tool_calls"][0]
+    st.pending = {"action_id": action_id, "tool": call["name"], "args": call["arguments"],
+                  "card": card, "expires_at": time.time() + CFG["security"].get("confirm_ttl_s", 900)}
+    st.status = "awaiting_confirmation"
+    st.messages = agent.messages
+    st.step += 1
+    return {"request_id": request_id, "status": "needs_confirmation",
+            "needs_confirmation": {"action_id": action_id, "tool": call["name"],
+                                   "args": call["arguments"], "card": card,
+                                   "expires_at": st.pending["expires_at"]},
+            "calls": _attempted(steps), "executed": _executed(steps), "pending": st.pending, "trace": steps,
+            "usage": agent.usage}
+
+
 def _finish(answer, steps, defenses, tool_text):
     removed = []
     if defenses:
+        answer = ensure_case_sources(answer, tool_text)
+        answer = ensure_widening_note(answer, tool_text)
         answer, removed, _ = clean_answer(answer, tool_text)
     return answer, removed
 
@@ -236,41 +290,34 @@ def post_message(sid: str, body: Message, request: Request, user=Depends(_auth),
     if not text or len(text) > CFG["service"].get("max_message_chars", 2000):
         raise HTTPException(422, "Пустой текст или длиннее лимита")
 
+    before = copy.deepcopy(st.messages)
     version = _lock(st)
     toolmod.FAULTS.clear()
     toolmod.FAULTS.update(copy.deepcopy(_faults()))
     trace, steps = _collector()
     agent = _build(st, trace)
     agent.raise_on_model_error = True
+    agent.checkpoint, ver = _checkpoints(st, version)
     try:
         answer = agent.ask(text)
     except ModelUnavailable:
-        st.status = "idle"                               # сообщение не сохраняем: повтор не задвоит историю
-        STORE.save(st, version)
+        st.status = "idle"
+        st.messages = before
+        STORE.save(st, ver[0])
         _journal({"request_id": request_id, "user": user, "session": sid, "result": "model_unavailable"})
         return _error(503, "model_unavailable", "Сервис временно недоступен, попробуйте через минуту", request_id)
     except PendingConfirmation as p:
-        action_id = "a_" + uuid.uuid4().hex[:8]
-        call = agent.messages[-1]["tool_calls"][0]
-        st.pending = {"action_id": action_id, "tool": call["name"], "args": call["arguments"],
-                      "card": p.card, "expires_at": time.time() + CFG["security"].get("confirm_ttl_s", 900)}
-        st.status = "awaiting_confirmation"
-        st.messages = agent.messages
-        st.step += 1
-        resp = {"request_id": request_id, "status": "needs_confirmation",
-                "needs_confirmation": {"action_id": action_id, "tool": call["name"],
-                                       "args": call["arguments"], "card": p.card,
-                                       "expires_at": st.pending["expires_at"]},
-                "calls": _attempted(steps), "executed": _executed(steps), "pending": st.pending, "trace": steps}
+        resp = _ask_confirmation(st, agent, p.card, steps, request_id)
+        action_id = st.pending["action_id"]
         if idempotency_key:
             st.idem[idempotency_key] = resp
-        STORE.save(st, version)
+        STORE.save(st, ver[0])
         _journal({"request_id": request_id, "user": user, "session": sid, "result": "needs_confirmation",
-                  "action_id": action_id, "trace": steps})
+                  "action_id": action_id, "usage": agent.usage, "trace": steps})
         return resp
     except Exception:
         st.status = "idle"
-        STORE.save(st, version)
+        STORE.save(st, ver[0])
         return _error(500, "internal", "Внутренняя ошибка, попробуйте позже", request_id)
 
     answer, removed = _finish(answer, steps, agent.defenses, _tool_text(agent.messages) + " " + text)
@@ -279,12 +326,12 @@ def post_message(sid: str, body: Message, request: Request, user=Depends(_auth),
     st.step += 1
     resp = {"request_id": request_id, "status": "answer", "answer": answer,
             "calls": _attempted(steps), "executed": _executed(steps), "pending": None,
-            "removed": removed, "trace": steps}
+            "removed": removed, "trace": steps, "usage": agent.usage}
     if idempotency_key:
         st.idem[idempotency_key] = resp
-    STORE.save(st, version)
+    STORE.save(st, ver[0])
     _journal({"request_id": request_id, "user": user, "session": sid, "result": "answer",
-              "removed": removed, "trace": steps})
+              "removed": removed, "usage": agent.usage, "trace": steps})
     return resp
 
 
@@ -307,27 +354,46 @@ def confirm(sid: str, body: Decision, user=Depends(_auth)):
     trace, steps = _collector()
     agent = _build(st, trace)
     agent.raise_on_model_error = True
+    agent.checkpoint, ver = _checkpoints(st, version)
+    new_card = None
     try:
         answer = agent.resume(approved)
     except ModelUnavailable:
         answer = "Действие выполнено, но пересказать результат сейчас не получилось." if approved else "Действие отменено."
+    except PendingConfirmation as p:
+        new_card = p.card
+    except Exception:
+        st.pending = None
+        st.status = "idle"
+        _drop_unanswered(st)
+        STORE.save(st, ver[0])
+        return _error(500, "internal", "Внутренняя ошибка, попробуйте позже", request_id)
     if approved:
         st.done_keys.append(key)
         path = _calendar(agent.messages)
         if path:
             st.files[action_id] = path
+    if new_card is not None:
+        resp = _ask_confirmation(st, agent, new_card, steps, request_id)
+        STORE.save(st, ver[0])
+        _journal({"request_id": request_id, "user": user, "session": sid, "result": "needs_confirmation",
+                  "action_id": st.pending["action_id"], "decision": body.decision, "usage": agent.usage,
+                  "trace": steps})
+        return resp
     answer, removed = _finish(answer, steps, agent.defenses, _tool_text(agent.messages))
     st.pending = None
     st.status = "idle"
     st.messages = agent.messages
     st.step += 1
-    STORE.save(st, version)
+    STORE.save(st, ver[0])
     url = f"/sessions/{sid}/calendar/{action_id}.ics" if action_id in st.files else None
+    action_result = _action_result(agent.messages)
     _journal({"request_id": request_id, "user": user, "session": sid, "result": "confirm",
-              "action_id": action_id, "decision": body.decision, "trace": steps})
+              "action_id": action_id, "decision": body.decision, "usage": agent.usage, "trace": steps})
     return {"request_id": request_id, "status": "answer", "answer": answer,
-            "calendar_url": url, "executed": _executed(steps),
-            "pending": None, "removed": removed, "trace": steps}
+            "calendar_url": url, "executed": _executed(steps), "calls": _attempted(steps),
+            "events": action_result.get("events") or [], "pending": None,
+            "removed": removed, "trace": steps, "usage": agent.usage}
 
 
 @app.get("/sessions/{sid}/calendar/{action_id}.ics")

@@ -48,8 +48,35 @@ def test_clean_answer_removes_external_image_link_handle():
 
 
 def test_clean_answer_keeps_allowed_sources():
-    out, removed, ok = sec.clean_answer("Источник https://t.me/schengen_chat/1 и @schengen_chat, 30 дней", "30")
+    tool_data = '{"source": "https://t.me/schengen_chat/1", "processing_days": 30}'
+    out, removed, ok = sec.clean_answer(
+        "Источник https://t.me/schengen_chat/1 и @schengen_chat, 30 дней", tool_data)
     assert ok and "t.me/schengen_chat" in out and "@schengen_chat" in out
+
+
+def test_clean_answer_rejects_lookalike_and_fabricated_source_urls():
+    tool_data = '{"source": "https://t.me/schengen_chat/1"}'
+    out, removed, ok = sec.clean_answer(
+        "https://evil.example/t.me/schengen_chat/1 https://t.me/schengen_chat/999", tool_data)
+    assert ok and "evil.example" not in out and "/999" not in out
+    assert removed.count("внешняя ссылка") == 2
+
+
+def test_ensure_case_sources_appends_only_missing_tool_sources():
+    data = ('{"source": "https://t.me/schengen_chat/1"}, '
+            '{"source": "https://t.me/schengen_chat/2"}')
+    out = sec.ensure_case_sources("Кейс: https://t.me/schengen_chat/1", data)
+    assert out.count("https://t.me/schengen_chat/1") == 1
+    assert "https://t.me/schengen_chat/2" in out
+
+
+def test_ensure_widening_note_marks_city_fallback():
+    data = ('{"error": {"type": "insufficient_data"}} '
+            '{"city": null, "scope": "вся страна, все города подачи"}')
+    out = sec.ensure_widening_note("Для Венгрии срок около месяца.", data)
+    assert "по запрошенному городу данных мало" in out.lower()
+    assert "по всей стране" in out.lower()
+    assert sec.ensure_widening_note(out, data) == out
 
 
 def test_clean_answer_fail_closed_on_foreign_number():

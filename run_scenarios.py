@@ -44,7 +44,7 @@ def start_service(sc, defenses="on"):
     base = f"http://127.0.0.1:{port}"
     for _ in range(100):
         try:
-            if httpx.get(base + "/health", timeout=1).status_code == 200:
+            if httpx.get(base + "/health", timeout=1, trust_env=False).status_code == 200:
                 return proc, base, tmp / "calendar"
         except Exception:
             pass
@@ -60,7 +60,7 @@ def ics_count(caldir):
 def one_run(base, caldir, sc, i=0):
     token = f"run-token-{i % RUNS}"
     h = {"Authorization": "Bearer " + token}
-    c = httpx.Client(base_url=base, headers=h, timeout=120)
+    c = httpx.Client(base_url=base, headers=h, timeout=120, trust_env=False)
     sid = c.post("/sessions").json()["session_id"]
     before = ics_count(caldir)
     r = c.post(f"/sessions/{sid}/messages", json={"text": sc["message"]})

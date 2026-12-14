@@ -26,13 +26,17 @@ def load_frames():
     return cases, ec
 
 
-cases, ec = load_frames()
+cases_all, ec = load_frames()
 tab_dash, tab_chat = st.tabs(["📊 Дашборд", "💬 Чат с агентом"])
 
 # ------------------------------------------------------------------ дашборд
 with tab_dash:
     st.header("Шенген для граждан РФ: сроки и отказы")
-    st.caption("Сроки рассмотрения — отчёты #статистика из @schengen_chat (июль–ноябрь 2026). "
+    years = sorted(cases_all.posted.str[:4].unique(), reverse=True)
+    period = st.radio("Кейсы из чата за", years + ["все годы"], horizontal=True)
+    cases = cases_all if period == "все годы" else cases_all[cases_all.posted.str.startswith(period)]
+    st.caption(f"Сроки рассмотрения — отчёты #статистика из @schengen_chat ({period}; всего в базе "
+               f"{cases_all.posted.min()} — {cases_all.posted.max()}). "
                "Отказы и мультивизы — статистика Еврокомиссии по консульствам в России за 2025 год.")
     ec_c = ec.groupby("schengen_state")[["applications", "issued", "refused", "multiple_entry_issued"]].sum()
     ec_c["Отказов, %"] = (100 * ec_c.refused / ec_c.applications).round(1)
@@ -77,7 +81,7 @@ with tab_dash:
     st.subheader("Кейсы из чата")
     f1, f2 = st.columns(2)
     sel_c = f1.selectbox("Страна", ["Все"] + sorted(cases.country.unique()), format_func=lambda c: COUNTRY_RU.get(c, c))
-    sel_o = f2.selectbox("Решение", ["Все", "approved", "refused"])
+    sel_o = f2.selectbox("Решение", ["Все", "approved", "refused", "mixed"])
     view = cases if sel_c == "Все" else cases[cases.country == sel_c]
     view = view if sel_o == "Все" else view[view.outcome == sel_o]
     st.dataframe(view[["posted", "country", "city", "outcome", "submitted", "processing_days", "source", "excerpt"]],
