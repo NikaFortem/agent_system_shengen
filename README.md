@@ -15,7 +15,7 @@
 
 ```bash
 pip install -r requirements.txt
-pytest -q                                   # 105 тестов, без сети и ключей
+pytest -q                                   # 106 тестов, без сети и ключей
 python run_scenarios.py                     # пять сценариев ДЗ 2 через API: PASS/FAIL
 python run_evals.py                         # evals: 24 сценария, судья, отчёт out/evals/<время>/eval_report.md
 uvicorn visa_agent.service:app --port 8000  # HTTP-сервис; документация API — http://localhost:8000/docs
@@ -24,6 +24,18 @@ uvicorn visa_agent.service:app --port 8000  # HTTP-сервис; докумен�
 По умолчанию провайдер — детерминированная заглушка `mock`, ключ не нужен. Без ключа `run_evals.py` идёт только
 с проверками кодом (судья помечается skipped) и проходит порог; `compare_italy_spain` на заглушке падает намеренно —
 это сценарий из набора «возможности», а не регрессия.
+
+### Запуск в Docker
+
+```bash
+cp .env.example .env               # для GigaChat вставьте ключ; без ключа работает заглушка
+docker compose up --build          # API на :8000 и Streamlit на :8501
+curl localhost:8000/health         # {"status": "ok"}
+```
+
+Веб-интерфейс — http://localhost:8501, документация API — http://localhost:8000/docs. На GigaChat:
+`VISA_AGENT_PROVIDER=gigachat docker compose up --build`. Папка `out/` подключена снаружи контейнера, поэтому
+диалоги, журнал и календари переживают пересоздание контейнера.
 
 ### Подключение GigaChat
 1. developers.sber.ru → Studio → «Создать проект» → GigaChat API → «Настройки API» → скопировать **Authorization key**.
@@ -39,7 +51,7 @@ uvicorn visa_agent.service:app --port 8000  # HTTP-сервис; докумен�
 |---|---|---|---|
 | 1 | Не меньше трёх инструментов с контрактами, одно из них действие | `visa_agent/tools.py`: `search_visa_cases`, `get_country_metrics`, `add_visa_timeline_to_calendar`; контракты — раздел «Инструменты» ниже | `pytest tests/test_tools.py` |
 | 2 | Состояние и память | SQLite по `session_id` (`visa_agent/state.py`), checkpoint после каждого шага, бюджет контекста и очистка старых результатов (`agent.build_context`) | `pytest tests/test_service.py`, перезапуск сервиса — раздел «Сервис за минуту» |
-| 3 | HTTP API, запуск одной командой, состояние переживает перезапуск | `visa_agent/service.py` | `uvicorn visa_agent.service:app --port 8000` |
+| 3 | HTTP API, запуск одной командой, состояние переживает перезапуск | `visa_agent/service.py`, `Dockerfile`, `docker-compose.yml` | `uvicorn visa_agent.service:app --port 8000` или `docker compose up --build` |
 | 4 | Опасное действие только после подтверждения, лимиты шагов, токенов и времени | `pending` + `POST /sessions/{id}/confirm`; `max_steps`, `max_tokens_per_request`, `request_timeout_s` в `config.yaml` | сценарии `action_*` в `evals.yaml` |
 | 5 | Защита от prompt injection с демонстрацией атаки | `visa_agent/security.py`, раздел «Атака и защита» | `python run_scenarios.py attack` |
 | 6 | Не меньше 15 сценариев, автоматический прогон, LLM-судья, отчёт с метриками | `evals.yaml` (24 сценария), `run_evals.py`, `evals/` | `python run_evals.py` |

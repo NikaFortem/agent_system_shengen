@@ -175,3 +175,22 @@ def clean_answer(answer, tool_results_text):
                 removed + [f"число не из данных: {', '.join(bad)}"], False)
 
     return out, removed, True
+
+
+def finalize(answer, tool_results_text, defenses=True):
+    """Проверка ответа перед показом пользователю — одна и та же для HTTP-сервиса и Streamlit.
+
+    Ссылки на кейсы из source, отметка о расширении с города на страну, затем clean_answer:
+    чужие контакты и ссылки (целыми предложениями), внешние картинки, числа не из данных → fail-closed.
+    """
+    if not defenses:
+        return answer or "", []
+    answer = ensure_case_sources(answer, tool_results_text)
+    answer = ensure_widening_note(answer, tool_results_text)
+    answer, removed, _ = clean_answer(answer, tool_results_text)
+    return answer, removed
+
+
+def tool_text(messages, user_text=""):
+    """Всё, что вернули инструменты в этой сессии, плюс текст пользователя: числа из них разрешены в ответе."""
+    return " ".join(m["content"] for m in messages if m.get("role") == "tool") + " " + (user_text or "")

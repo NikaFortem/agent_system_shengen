@@ -12,6 +12,7 @@ def test_kappa_perfect_and_chance():
 def test_merge_writes_only_agreed_and_reports_disputes(tmp_path, monkeypatch):
     monkeypatch.setattr(lj, "LABELS", tmp_path / "labels.yaml")
     monkeypatch.setattr(lj, "WORK", tmp_path)
+    monkeypatch.setattr(lj, "IDS_MAP", tmp_path / "ids_map.yaml")
     base = {"criterion": "к", "message": "м", "tool_results": "", "answer": "о"}
     a = [{**base, "id": "x1", "human": "pass"}, {**base, "id": "x2", "human": "fail"}]
     b = [{**base, "id": "x1", "human": "pass"}, {**base, "id": "x2", "human": "pass"}]

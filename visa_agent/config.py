@@ -23,7 +23,7 @@ def _load_dotenv(path: Path) -> None:
 def load_config(path: str | None = None) -> dict:
     _load_dotenv(ROOT / ".env")
     cfg = yaml.safe_load(Path(path or ROOT / "config.yaml").read_text(encoding="utf-8"))
-    cfg["provider"] = os.environ.get("VISA_AGENT_PROVIDER", cfg["provider"])  # удобно для демо
+    cfg["provider"] = os.environ.get("VISA_AGENT_PROVIDER") or cfg["provider"]   # пустая переменная = как в конфиге  # удобно для демо
     if os.environ.get("VISA_AGENT_CASES"):
         cfg["data"]["cases"] = os.environ["VISA_AGENT_CASES"]
     if os.environ.get("VISA_AGENT_STATE_DB"):

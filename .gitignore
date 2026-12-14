@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 .DS_Store
 raw/
+
+# соответствие нейтральных id настоящим: у разметчиков его быть не должно
+evals/labeling/ids_map.yaml

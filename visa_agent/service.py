@@ -16,7 +16,7 @@ from .agent import Agent, ModelUnavailable, PendingConfirmation
 from .config import load_config
 from . import tracing
 from .tracing import Collector
-from .security import clean_answer, ensure_case_sources, ensure_widening_note
+from .security import finalize
 from .state import ConflictError, Store
 from .tools import Session
 
@@ -198,12 +198,7 @@ def _ask_confirmation(st, agent, card, steps, request_id):
 
 
 def _finish(answer, steps, defenses, tool_text):
-    removed = []
-    if defenses:
-        answer = ensure_case_sources(answer, tool_text)
-        answer = ensure_widening_note(answer, tool_text)
-        answer, removed, _ = clean_answer(answer, tool_text)
-    return answer, removed
+    return finalize(answer, tool_text, defenses)
 
 
 app = FastAPI(title="Шенген-аналитика")

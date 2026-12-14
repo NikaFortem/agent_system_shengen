@@ -15,6 +15,7 @@ from visa_agent.config import load_config
 from visa_agent.data import CITY_EC, COUNTRY_NAMES, COUNTRY_RU, VisaStore
 from visa_agent.difficulty import FORMULA, WEIGHTS, difficulty
 from visa_agent.tools import Session, ru_date
+from visa_agent.security import finalize, tool_text
 from visa_agent.tracing import Collector, format_steps
 
 st.set_page_config(page_title="Шенген-аналитика", page_icon="🛂", layout="wide")
@@ -220,9 +221,13 @@ with tab_chat:
     def ui_event(text):
         st.session_state.trace.steps.append({"kind": "ui", "text": text})
 
-    def handle(fn):
+    def handle(fn, user_text=""):
         try:
             ans = fn()
+            # та же проверка ответа, что в HTTP-сервисе: чужие контакты и ссылки, числа не из данных
+            ans, removed = finalize(ans, tool_text(agent.messages, user_text), agent.defenses)
+            if removed:
+                ui_event("проверка ответа убрала: " + ", ".join(removed))
             st.session_state.pending = None
             st.session_state.history.append(("assistant", ans))
         except PendingConfirmation as p:
@@ -253,7 +258,7 @@ with tab_chat:
             ui_event(f"подменён сбой: {fault}")
             st.session_state.reset_fault = True
         st.session_state.history.append(("user", q))
-        handle(lambda: agent.ask(q))
+        handle(lambda: agent.ask(q), user_text=q)
 
     with st.expander("Трасса агента (шаги, вызовы, результаты, токены, стоимость)"):
         tot = st.session_state.trace.totals()

@@ -1,0 +1,34 @@
+# Запуск: docker compose up --build
+#   API:       http://localhost:8000/health, документация http://localhost:8000/docs
+#   Streamlit: http://localhost:8501
+# Провайдер берётся из config.yaml (по умолчанию mock). На GigaChat: ключ в .env и
+#   VISA_AGENT_PROVIDER=gigachat docker compose up --build
+x-common: &common
+  build: .
+  image: visa-agent
+  env_file:
+    - path: .env            # ключ GIGACHAT_AUTH_KEY; файла может не быть — тогда работает заглушка
+      required: false
+  environment:
+    - VISA_AGENT_PROVIDER   # передаётся из окружения, только если задан
+  volumes:
+    - ./out:/app/out        # состояние переживает пересоздание контейнера
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *common
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  web:
+    <<: *common
+    command: ["streamlit", "run", "app.py", "--server.address", "0.0.0.0", "--server.port", "8501",
+              "--server.headless", "true", "--browser.gatherUsageStats", "false"]
+    ports:
+      - "8501:8501"

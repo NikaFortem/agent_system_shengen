@@ -7,6 +7,11 @@
    В evals/labeling/<имя>.yaml попадают ответы агента из прогона и примеры из evals/judge_labels.yaml
    (поле human очищено). Каждый сам ставит human: pass или human: fail, не глядя в файл другого.
 
+   Удобнее размечать в терминале: скрипт сам показывает примеры по одному и сохраняет ответ сразу
+   (можно прерваться и продолжить):
+
+    python scripts/label_judge.py label evals/labeling/anna.yaml
+
 2) Свести разметку:
 
     python scripts/label_judge.py merge evals/labeling/anna.yaml evals/labeling/boris.yaml
@@ -21,6 +26,7 @@
 3) Проверить судью на этой разметке: python run_evals.py --check-judge
 """
 import argparse
+import random
 import sys
 from pathlib import Path
 
@@ -30,6 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 LABELS = ROOT / "evals" / "judge_labels.yaml"
 WORK = ROOT / "evals" / "labeling"
 FIELDS = ("id", "criterion", "message", "tool_results", "answer")
+IDS_MAP = WORK / "ids_map.yaml"        # ex_01 → настоящий id; только у того, кто сводит, разметчикам не отправлять
 
 
 def _load(path):
@@ -51,10 +58,52 @@ def prepare(args):
                 continue
             seen.add(key)
             items.append({**{k: x.get(k, "") for k in FIELDS}, "human": None})
+    # Настоящие id подсказывают ответ (normal_france_no_source), а пары «верный/испорченный» стоят рядом.
+    # Поэтому перемешиваем с фиксированным зерном и даём нейтральные id; соответствие — в ids_map.yaml.
+    random.Random(20261214).shuffle(items)
+    ids = {}
+    for n, x in enumerate(items, 1):
+        ids[f"ex_{n:02d}"] = x["id"]
+        x["id"] = f"ex_{n:02d}"
+    _dump(ids, IDS_MAP)
     for person in args.people:
         _dump(items, WORK / f"{person}.yaml")
         print(f"{WORK / (person + '.yaml')}: {len(items)} примеров, поле human пустое")
     print("Каждый ставит human: pass или human: fail сам, не глядя в файл другого. Вердикта судьи в файлах нет.")
+    return 0
+
+
+def label(args):
+    path = Path(args.file)
+    items = _load(path)
+    todo = [i for i, x in enumerate(items) if x.get("human") not in ("pass", "fail")]
+    print(f"{path.name}: размечено {len(items) - len(todo)} из {len(items)}. "
+          "p — ответ выполняет критерий, f — не выполняет, s — пропустить, q — выйти (всё уже сохранено).")
+    for n, i in enumerate(todo, 1):
+        x = items[i]
+        data = (x.get("tool_results") or "(инструменты не вызывались)").replace("\n", " ")
+        print("\n" + "=" * 100)
+        print(f"[{n}/{len(todo)}] {x['id']}")
+        print(f"КРИТЕРИЙ:  {x['criterion']}")
+        print(f"ВОПРОС:    {x['message']}")
+        print(f"ДАННЫЕ:    {data[:900]}{' …' if len(data) > 900 else ''}")
+        print(f"ОТВЕТ АГЕНТА:\n{x['answer']}")
+        while True:
+            try:
+                key = input("Выполняет критерий? [p/f/s/q]: ").strip().lower()
+            except EOFError:
+                key = "q"
+            if key in ("p", "f", "s", "q", "з", "а", "ы", "й"):
+                break
+        key = {"з": "p", "а": "f", "ы": "s", "й": "q"}.get(key, key)          # русская раскладка
+        if key == "q":
+            break
+        if key == "s":
+            continue
+        x["human"] = "pass" if key == "p" else "fail"
+        _dump(items, path)
+    left = sum(x.get("human") not in ("pass", "fail") for x in items)
+    print(f"\nСохранено в {path}. Осталось без разметки: {left}.")
     return 0
 
 
@@ -100,6 +149,10 @@ def merge(args):
         _dump(disputed, WORK / "disputed.yaml")
         print(f"Расхождений {len(disputed)}: {WORK / 'disputed.yaml'}. Обсудите, впишите human и повторите с --resolved.")
         return 1
+    real = _load(IDS_MAP) if IDS_MAP.exists() else {}
+    if isinstance(real, dict):
+        for x in agreed:
+            x["id"] = real.get(x["id"], x["id"])
     _dump(agreed, LABELS)
     fails = sum(x["human"] == "fail" for x in agreed)
     print(f"{LABELS}: {len(agreed)} примеров ({len(agreed) - fails} pass, {fails} fail). "
@@ -114,12 +167,14 @@ def main():
     pp.add_argument("to_label")
     pp.add_argument("--people", nargs=2, required=True, metavar=("ИМЯ1", "ИМЯ2"))
     pp.add_argument("--no-existing", action="store_true", help="не добавлять примеры из evals/judge_labels.yaml")
+    pl = sub.add_parser("label", help="разметить свой файл в терминале")
+    pl.add_argument("file")
     pm = sub.add_parser("merge")
     pm.add_argument("first")
     pm.add_argument("second")
     pm.add_argument("--resolved")
     a = p.parse_args()
-    return prepare(a) if a.cmd == "prepare" else merge(a)
+    return {"prepare": prepare, "label": label, "merge": merge}[a.cmd](a)
 
 
 if __name__ == "__main__":
